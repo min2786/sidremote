@@ -1,4 +1,4 @@
-﻿﻿; SID Remote 설치 파일 (Inno Setup 6)
+﻿; SID Remote 설치 파일 (Inno Setup 6)
 ; 관리자 권한으로 설치 → 윈도우 서비스 등록 (잠금 화면·UAC·관리자 권한 창까지 원격 제어)
 #define AppVer GetEnv("APP_VERSION")
 #if AppVer == ""
