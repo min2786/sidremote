@@ -12,5 +12,7 @@
     "bindings": [{ "name": "HUB", "class_name": "Hub" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  // 대시보드에서 넣은 변수(TURN 키 등)를 깃 배포 때 지우지 않음
+  "keep_vars": true
 }
