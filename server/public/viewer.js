@@ -52,9 +52,13 @@ function send(o) {
 
 function setTransport(t) {
   transport = t;
+  updateChip();
+}
+function updateChip() {
+  const t = transport, short = document.body.classList.contains('fs');
   const c = $('#chipMode');
   c.className = 'chip ' + t;
-  c.textContent = t === 'p2p' ? '● 직접 연결(P2P)' : t === 'relay' ? '● 서버 중계' : '연결 중';
+  c.textContent = t === 'p2p' ? (short ? '● P2P' : '● 직접 연결(P2P)') : t === 'relay' ? (short ? '● 중계' : '● 서버 중계') : '연결 중';
   c.title = t === 'p2p' ? '두 컴퓨터가 직접 연결되어 가장 빠릅니다' : t === 'relay' ? '네트워크 환경 때문에 서버를 거쳐 전송 중입니다' : '';
 }
 
@@ -261,15 +265,66 @@ $('#btnClose').onclick = () => {
   $('#ovRetry').onclick = () => location.reload();
   $('#ovBack').onclick = () => { if (window.opener) window.close(); location.href = '/'; };
 };
+// ---------- 전체 화면 ----------
+let pinned = false, hideTimer = null;
+const isFs = () => document.body.classList.contains('fs');
+function showFsBar() {
+  if (!isFs()) return;
+  $('#bar').classList.remove('away');
+  $('#fsHandle').hidden = true;
+  scheduleFsHide();
+}
+function scheduleFsHide() {
+  clearTimeout(hideTimer);
+  if (!isFs() || pinned) return;
+  hideTimer = setTimeout(() => {
+    if (!isFs() || pinned || $('#bar').matches(':hover') || document.activeElement === $('#quality')) { scheduleFsHide(); return; }
+    $('#bar').classList.add('away');
+    $('#fsHandle').hidden = false;
+  }, 2000);
+}
 $('#btnFull').onclick = async () => {
   if (document.fullscreenElement) { document.exitFullscreen(); return; }
-  await document.documentElement.requestFullscreen().catch(() => {});
-  try { await navigator.keyboard.lock(); } catch {}
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    try { await navigator.keyboard.lock(); } catch {}
+  } catch {
+    toast('이 브라우저에서는 전체 화면을 사용할 수 없습니다');
+  }
 };
 document.addEventListener('fullscreenchange', () => {
-  $('#btnFull').classList.toggle('on', !!document.fullscreenElement);
-  setTimeout(layout, 50);
+  const on = !!document.fullscreenElement;
+  document.body.classList.toggle('fs', on);
+  $('#btnFull').classList.toggle('on', on);
+  $('#btnFull').title = on ? '전체 화면 끝내기' : '전체 화면 (Win, Alt+Tab 등 단축키도 원격으로 전달 · Esc 길게 누르면 해제)';
+  $('#fullLabel').textContent = on ? '전체 화면 끝내기' : '전체 화면';
+  if (on) {
+    setBar(false);
+    $('#bar').classList.remove('away');
+    scheduleFsHide();
+  } else {
+    clearTimeout(hideTimer);
+    $('#bar').classList.remove('away');
+    $('#fsHandle').hidden = true;
+    try { navigator.keyboard.unlock(); } catch {}
+  }
+  updateChip();
+  setTimeout(layout, 60);
 });
+// 마우스를 화면 맨 위로 올리면 막대가 내려옴
+document.addEventListener('pointermove', (e) => {
+  if (!isFs()) return;
+  if (e.clientY <= 6 || $('#bar').contains(e.target)) showFsBar();
+}, { passive: true });
+$('#bar').addEventListener('pointerenter', () => { if (isFs()) clearTimeout(hideTimer); });
+$('#bar').addEventListener('pointerleave', () => scheduleFsHide());
+$('#fsHandle').onclick = showFsBar;
+$('#btnPin').onclick = () => {
+  pinned = !pinned;
+  $('#btnPin').classList.toggle('on', pinned);
+  $('#btnPin').title = pinned ? '막대 고정 해제' : '막대 고정 (자동으로 숨기지 않음)';
+  if (pinned) clearTimeout(hideTimer); else scheduleFsHide();
+};
 function setBar(hidden) {
   $('#bar').classList.toggle('collapsed', hidden);
   $('#handle').hidden = !hidden;
@@ -370,4 +425,20 @@ setInterval(() => {
 
 window.addEventListener('beforeunload', () => { closedByUser = true; send({ t: 'close' }); });
 setTransport('none');
-connect();
+
+// 휴대폰·태블릿: 아직 최적화되지 않아 접속 막음
+function isMobile() {
+  const ua = navigator.userAgent;
+  if (navigator.userAgentData && navigator.userAgentData.mobile) return true;
+  if (/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua)) return true;
+  return /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // iPadOS
+}
+if (isMobile()) {
+  closedByUser = true;
+  overlay(`<h2>모바일 접속 안내</h2>
+    <p>원격 제어 화면은 아직 휴대폰·태블릿에 최적화되지 않았습니다.<br>클릭, 키보드 입력 등이 제대로 동작하지 않을 수 있으니<br><b>PC에서 접속해 주세요.</b></p>
+    <button class="primary" id="ovExit">접속 종료</button>`);
+  $('#ovExit').onclick = () => { if (window.opener) window.close(); location.href = '/'; };
+} else {
+  connect();
+}

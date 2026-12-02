@@ -46,26 +46,38 @@
   #overlay input { text-align: center; font-size: 17px; letter-spacing: 2px; margin-top: 12px; }
   .spinner { width: 34px; height: 34px; margin: 14px auto; border-radius: 50%; border: 3px solid #2f343a; border-top-color: var(--lime); animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  /* 전체 화면: 위쪽 가운데 떠 있는 막대 */
+  body.fs #bar { top: 10px; left: 50%; right: auto; height: auto; transform: translateX(-50%); padding: 5px 6px; gap: 2px;
+                 border: 1px solid #33383f; border-radius: 12px; background: rgba(28,31,35,.97); transition: transform .2s, opacity .2s; }
+  body.fs #bar.away { transform: translate(-50%, calc(-100% - 14px)); opacity: 0; pointer-events: none; }
+  body.fs .fs-hide { display: none !important; }
+  body.fs #bar .lbl { display: none; }
+  body.fs #stage { top: 0; }
+  body:not(.fs) .fs-only { display: none !important; }
+  #fsHandle { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 19; background: rgba(28,31,35,.92); border: 1px solid #33383f; border-top: none;
+              border-radius: 0 0 9px 9px; padding: 3px 14px; color: var(--muted); font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+  #fsHandle img { height: 14px; }
+  #btnFull.big { background: var(--panel2); border-color: var(--line); }
   @media (max-width: 900px) { #bar .hide-sm { display: none; } #bar .title { max-width: 110px; } }
 </style>
 </head>
 <body>
 <div id="bar">
   <img class="sym" src="/symbol.png" alt="sid">
-  <span class="title" id="pcName">-</span>
+  <span class="title fs-hide" id="pcName">-</span>
   <span class="chip" id="chipMode">연결 중</span>
   <span class="chip hide-sm" id="chipStats">- fps</span>
-  <span class="grow"></span>
+  <span class="grow fs-hide"></span>
 
   <!-- 모니터 보기 -->
-  <button id="btnSingle" title="한 화면씩 보기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M9 21h6"/></svg><span class="hide-sm">한 화면씩</span></button>
-  <button id="btnAll" title="모든 모니터를 한 화면에"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="1.5" y="6" width="10" height="9" rx="1.2"/><rect x="12.5" y="6" width="10" height="9" rx="1.2"/><path d="M5 19h4M15 19h4"/></svg><span class="hide-sm">모두 보기</span></button>
+  <button id="btnSingle" title="한 화면씩 보기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M9 21h6"/></svg><span class="hide-sm lbl">한 화면씩</span></button>
+  <button id="btnAll" title="모든 모니터를 한 화면에"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="1.5" y="6" width="10" height="9" rx="1.2"/><rect x="12.5" y="6" width="10" height="9" rx="1.2"/><path d="M5 19h4M15 19h4"/></svg><span class="hide-sm lbl">모두 보기</span></button>
   <button id="btnPrev" title="이전 모니터 (Ctrl+Alt+←)">◀</button>
   <div id="monMap" title="모니터를 눌러 전환"></div>
   <button id="btnNext" title="다음 모니터 (Ctrl+Alt+→)">▶</button>
   <span class="sep"></span>
 
-  <button id="btnFit" class="on" title="창에 맞추기 / 원본 크기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="hide-sm" id="fitLabel">맞춤</span></button>
+  <button id="btnFit" class="on" title="창에 맞추기 / 원본 크기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="hide-sm lbl" id="fitLabel">맞춤</span></button>
   <select id="quality" title="화질">
     <option value="speed">속도 우선</option>
     <option value="balanced">균형</option>
@@ -74,12 +86,15 @@
   <button id="btnClipSend" title="내 클립보드 텍스트를 원격 컴퓨터로 보내기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9zM12 11v6M9.5 13.5 12 11l2.5 2.5"/></svg></button>
   <button id="btnClipGet" title="원격 컴퓨터 클립보드 텍스트 가져오기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9zM12 11v6M9.5 14.5 12 17l2.5-2.5"/></svg></button>
   <button id="btnRefresh" title="화면 새로 고침"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
-  <button id="btnFull" title="전체 화면 (Win, Alt+Tab 등 단축키도 원격으로 전달)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"/></svg></button>
-  <button id="btnHide" title="도구 막대 숨기기">⌃</button>
+  <button id="btnPin" class="fs-only" title="막대 고정 (자동으로 숨기지 않음)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></button>
+  <span class="sep fs-only"></span>
+  <button id="btnFull" class="big" title="전체 화면 (Win, Alt+Tab 등 단축키도 원격으로 전달 · Esc 길게 누르면 해제)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6"/></svg><span class="lbl" id="fullLabel">전체 화면</span></button>
+  <button id="btnHide" class="fs-hide" title="도구 막대 숨기기">⌃</button>
   <span class="sep"></span>
-  <button id="btnClose" class="danger" title="연결 끊기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg><span class="hide-sm">끊기</span></button>
+  <button id="btnClose" class="danger" title="연결 끊기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg><span class="hide-sm lbl">끊기</span></button>
 </div>
 <div id="handle" hidden>⌄ 도구 막대</div>
+<div id="fsHandle" hidden><span>⌄</span><img src="/logo-light.png" alt="sid"></div>
 
 <div id="stage"><canvas id="screen" width="1280" height="720" tabindex="0"></canvas></div>
 

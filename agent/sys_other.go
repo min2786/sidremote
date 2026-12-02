@@ -79,3 +79,5 @@ func runTray(a *App) {
 	signal.Notify(c, os.Interrupt)
 	<-c
 }
+
+func overlaySet(on bool) { log.Printf("overlay %v", on) }

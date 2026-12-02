@@ -33,11 +33,16 @@ type App struct {
 }
 
 var sessionsChanged = make(chan struct{}, 1)
+var appHub *Hub
 
 func notifySessionsChanged() {
 	select {
 	case sessionsChanged <- struct{}{}:
 	default:
+	}
+	// 원격 접속 중 표시 (테두리 + 시계 위 상자)
+	if appHub != nil {
+		overlaySet(appHub.ActiveCount() > 0)
 	}
 }
 
@@ -80,6 +85,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{ctx: ctx, cancel: cancel, hub: newHub()}
+	appHub = a.hub
 	a.updateStatus.Store("")
 
 	url, err := a.startSettingsServer()
