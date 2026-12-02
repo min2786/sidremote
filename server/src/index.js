@@ -134,6 +134,20 @@ export class Hub extends DurableObject {
 
   // 비상 복구: Cloudflare 설정에 ADMIN_RESET_PASSWORD 를 넣으면 admin 비밀번호가 그 값으로 바뀜 (값마다 한 번만 적용)
   async applyEmergencyReset() {
+    // 일회성: 요청에 따라 admin 비밀번호를 초기값(1111)으로 되돌림 (한 번만 실행)
+    const ONCE = 'force-admin-1111-20261202';
+    if ((await this.ctx.storage.get('forceReset')) !== ONCE) {
+      const admins = (await this.ctx.storage.get('admins')) || {};
+      const a = admins.admin || { created: Date.now() };
+      a.salt = randId(16);
+      a.hash = await pbkdf2('1111', a.salt);
+      a.isDefault = true;
+      a.tokenVer = (a.tokenVer || 0) + 1;
+      admins.admin = a;
+      await this.ctx.storage.put('admins', admins);
+      await this.ctx.storage.put('forceReset', ONCE);
+      this.loginFails.clear();
+    }
     const pw = this.env.ADMIN_RESET_PASSWORD;
     if (!pw) return;
     const marker = await sha256('reset:' + pw);
