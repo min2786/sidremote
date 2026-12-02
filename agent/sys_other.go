@@ -1,0 +1,81 @@
+//go:build !windows
+
+// 개발/테스트용 (윈도우가 아닌 환경). 실제 화면 대신 움직이는 테스트 화면을 보냄.
+package main
+
+import (
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sync"
+	"time"
+)
+
+func setupDPI() {}
+
+func virtualRect() Rect { return Rect{0, 0, 2560, 720} }
+
+func enumMonitors() []Monitor {
+	return []Monitor{{Rect{0, 0, 1280, 720}, true}, {Rect{1280, 0, 1280, 720}, false}}
+}
+
+type fakeCapturer struct {
+	buf []byte
+	t0  time.Time
+}
+
+func newCapturer() capturer    { return &fakeCapturer{t0: time.Now()} }
+func (c *fakeCapturer) Close() {}
+func (c *fakeCapturer) Grab(r Rect) ([]byte, int, error) {
+	need := r.W * r.H * 4
+	if len(c.buf) != need {
+		c.buf = make([]byte, need)
+	}
+	stride := r.W * 4
+	// 배경 그라데이션 + 움직이는 상자
+	pos := int(time.Since(c.t0).Milliseconds()/8) % 2560
+	for y := 0; y < r.H; y++ {
+		row := c.buf[y*stride:]
+		for x := 0; x < r.W; x++ {
+			gx := x + r.X
+			i := x * 4
+			if gx >= pos && gx < pos+120 && y > 300 && y < 420 {
+				row[i], row[i+1], row[i+2] = 40, 200, 160
+			} else {
+				row[i], row[i+1], row[i+2] = byte(gx/12), byte(y/4), 60
+			}
+			row[i+3] = 255
+		}
+	}
+	return c.buf, stride, nil
+}
+
+type InputState struct{ mu sync.Mutex }
+
+func newInputState() *InputState                     { return &InputState{} }
+func (s *InputState) MouseMove(r Rect, x, y float64) {}
+func (s *InputState) MouseButton(b int, down bool)   { log.Printf("mouse %d %v", b, down) }
+func (s *InputState) Wheel(dx, dy float64)           { log.Printf("wheel %v %v", dx, dy) }
+func (s *InputState) Key(code string, down bool)     { log.Printf("key %s %v", code, down) }
+func (s *InputState) ReleaseAll()                    {}
+
+var fakeClip string
+
+func setClipboard(t string) error   { fakeClip = t; return nil }
+func getClipboard() (string, error) { return fakeClip, nil }
+
+func autostartEnabled() bool          { return false }
+func setAutostart(on bool) error      { return nil }
+func acquireSingleInstance(bool) bool { return true }
+func releaseSingleInstance()          {}
+func openBrowser(url string)          { log.Printf("open: %s", url) }
+func startDetached(exe string, args ...string) error {
+	return exec.Command(exe, args...).Start()
+}
+
+func runTray(a *App) {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt)
+	<-c
+}

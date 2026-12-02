@@ -1,0 +1,89 @@
+# v1.2.3 형식의 태그를 올리면 → 윈도우 프로그램 빌드 + 설치파일 생성 + GitHub Release 등록
+# 설치된 프로그램은 이 Release 를 보고 자동 업데이트합니다.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "버전 (예: 1.0.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+
+      - name: 버전 결정
+        id: ver
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}" }
+          $v = $v.TrimStart("v")
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+
+      - name: 아이콘·버전 정보 리소스
+        working-directory: agent
+        run: |
+          go install github.com/tc-hib/go-winres@latest
+          go-winres make --in winres/winres.json --arch amd64 --file-version "${{ steps.ver.outputs.version }}.0" --product-version "${{ steps.ver.outputs.version }}.0"
+
+      - name: 프로그램 빌드
+        working-directory: agent
+        env:
+          CGO_ENABLED: "0"
+          GOOS: windows
+          GOARCH: amd64
+        run: |
+          $server = "${{ vars.SIDREMOTE_SERVER }}"
+          if (-not $server) { $server = "https://sidremote.min-d85.workers.dev" }
+          New-Item -ItemType Directory -Force ../dist | Out-Null
+          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.Version=${{ steps.ver.outputs.tag }} -X main.DefaultServer=$server -X main.UpdateRepo=${{ github.repository }}" -o ../dist/SIDRemote.exe .
+
+      - name: 설치파일 만들기 (Inno Setup)
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc installer\SIDRemote.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: 체크섬
+        working-directory: dist
+        run: |
+          $lines = foreach ($f in @("SIDRemote.exe", "SIDRemote-Setup.exe")) {
+            "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
+          }
+          $lines | Set-Content -Encoding ascii checksums.txt
+          Get-Content checksums.txt
+
+      - name: GitHub Release 등록
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: SID Remote ${{ steps.ver.outputs.tag }}
+          make_latest: true
+          body: |
+            ## 설치
+            원격 제어할 컴퓨터에서 **SIDRemote-Setup.exe** 를 내려받아 실행하세요.
+            이미 설치된 컴퓨터는 자동으로 이 버전으로 업데이트됩니다.
+          files: |
+            dist/SIDRemote-Setup.exe
+            dist/SIDRemote.exe
+            dist/checksums.txt

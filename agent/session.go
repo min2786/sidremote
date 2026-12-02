@@ -1,0 +1,383 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/ice/v4"
+	"github.com/pion/webrtc/v4"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// 비밀번호 실패 잠금 (컴퓨터 단위)
+var (
+	authMu      sync.Mutex
+	authFails   int
+	authLockTil time.Time
+)
+
+type ctlMsg struct {
+	T        string                     `json:"t"`
+	Sid      string                     `json:"sid,omitempty"`
+	Password string                     `json:"password,omitempty"`
+	SDP      *webrtc.SessionDescription `json:"sdp,omitempty"`
+	Cand     *webrtc.ICECandidateInit   `json:"cand,omitempty"`
+	F        uint32                     `json:"f,omitempty"`
+	X        float64                    `json:"x,omitempty"`
+	Y        float64                    `json:"y,omitempty"`
+	B        int                        `json:"b,omitempty"`
+	Down     bool                       `json:"down,omitempty"`
+	Code     string                     `json:"code,omitempty"`
+	DX       float64                    `json:"dx,omitempty"`
+	DY       float64                    `json:"dy,omitempty"`
+	Mode     string                     `json:"mode,omitempty"`
+	Index    int                        `json:"index,omitempty"`
+	Quality  string                     `json:"quality,omitempty"`
+	Text     string                     `json:"text,omitempty"`
+	N        float64                    `json:"n,omitempty"`
+}
+
+type Session struct {
+	hub     *Hub
+	sid     string
+	user    string
+	started time.Time
+
+	mu     sync.Mutex
+	pc     *webrtc.PeerConnection
+	video  *webrtc.DataChannel
+	ctl    *webrtc.DataChannel
+	pendC  []webrtc.ICECandidateInit
+	authed atomic.Bool
+	p2p    atomic.Bool
+	relay  atomic.Bool
+
+	streamOnce sync.Once
+	streamer   *Streamer
+	input      *InputState
+
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newSession(h *Hub, sid, user string) *Session {
+	return &Session{hub: h, sid: sid, user: user, started: time.Now(), closed: make(chan struct{}), input: newInputState()}
+}
+
+func (s *Session) Transport() string {
+	switch {
+	case s.p2p.Load():
+		return "P2P"
+	case s.relay.Load():
+		return "중계"
+	}
+	return "연결 중"
+}
+
+func (s *Session) sendHub(v map[string]any) {
+	v["sid"] = s.sid
+	s.hub.SendJSON(v)
+}
+
+// 제어 메시지 (P2P 가능하면 P2P)
+func (s *Session) sendCtl(v map[string]any) {
+	s.mu.Lock()
+	ctl := s.ctl
+	s.mu.Unlock()
+	if s.p2p.Load() && ctl != nil && ctl.ReadyState() == webrtc.DataChannelStateOpen {
+		b, _ := json.Marshal(v)
+		if ctl.SendText(string(b)) == nil {
+			return
+		}
+	}
+	s.sendHub(v)
+}
+
+// 화면 데이터
+func (s *Session) sendVideo(b []byte) error {
+	s.mu.Lock()
+	v := s.video
+	s.mu.Unlock()
+	if s.p2p.Load() && v != nil && v.ReadyState() == webrtc.DataChannelStateOpen {
+		return v.Send(b)
+	}
+	return s.hub.SendBinary(s.sid, b)
+}
+
+func (s *Session) videoBuffered() uint64 {
+	s.mu.Lock()
+	v := s.video
+	s.mu.Unlock()
+	if s.p2p.Load() && v != nil {
+		return v.BufferedAmount()
+	}
+	return 0
+}
+
+func (s *Session) Close() {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.input.ReleaseAll()
+		s.mu.Lock()
+		if s.pc != nil {
+			s.pc.Close()
+		}
+		s.mu.Unlock()
+		s.hub.remove(s.sid)
+		s.sendHub(map[string]any{"t": "bye"})
+		log.Printf("session %s closed (%s)", s.sid, s.user)
+		notifySessionsChanged()
+	})
+}
+
+func (s *Session) startStream() {
+	s.streamOnce.Do(func() {
+		s.streamer = newStreamer(s)
+		go s.streamer.Run()
+		notifySessionsChanged()
+	})
+}
+
+func (s *Session) HandleMessage(data []byte) {
+	var m ctlMsg
+	if err := json.Unmarshal(data, &m); err != nil {
+		return
+	}
+	select {
+	case <-s.closed:
+		return
+	default:
+	}
+	if m.T == "auth" {
+		s.handleAuth(m.Password)
+		return
+	}
+	if !s.authed.Load() {
+		return
+	}
+	switch m.T {
+	case "offer":
+		s.handleOffer(m.SDP)
+	case "ice":
+		s.handleICE(m.Cand)
+	case "relay":
+		s.relay.Store(true)
+		log.Printf("session %s: relay mode", s.sid)
+		s.startStream()
+		if s.streamer != nil {
+			s.streamer.RequestFull()
+		}
+	case "close":
+		s.Close()
+	case "ack":
+		if s.streamer != nil {
+			s.streamer.Ack(m.F)
+		}
+	case "ping":
+		s.sendCtl(map[string]any{"t": "pong", "n": m.N})
+	case "mm":
+		if r, ok := s.rect(); ok {
+			s.input.MouseMove(r, m.X, m.Y)
+		}
+	case "mb":
+		if r, ok := s.rect(); ok {
+			s.input.MouseMove(r, m.X, m.Y)
+		}
+		s.input.MouseButton(m.B, m.Down)
+	case "wh":
+		s.input.Wheel(m.DX, m.DY)
+	case "key":
+		s.input.Key(m.Code, m.Down)
+	case "release":
+		s.input.ReleaseAll()
+	case "view":
+		if s.streamer != nil {
+			s.streamer.SetView(m.Mode, m.Index)
+		}
+	case "quality":
+		if s.streamer != nil {
+			s.streamer.SetQuality(m.Quality)
+		}
+	case "refresh":
+		if s.streamer != nil {
+			s.streamer.RequestFull()
+		}
+	case "clip-set":
+		if err := setClipboard(m.Text); err != nil {
+			s.sendCtl(map[string]any{"t": "toast", "text": "클립보드 설정 실패: " + err.Error()})
+		} else {
+			s.sendCtl(map[string]any{"t": "toast", "text": "원격 컴퓨터 클립보드에 붙여넣었습니다"})
+		}
+	case "clip-get":
+		txt, err := getClipboard()
+		if err != nil {
+			s.sendCtl(map[string]any{"t": "toast", "text": "클립보드 읽기 실패: " + err.Error()})
+		} else {
+			s.sendCtl(map[string]any{"t": "clip", "text": txt})
+		}
+	}
+}
+
+func (s *Session) rect() (Rect, bool) {
+	if s.streamer == nil {
+		return Rect{}, false
+	}
+	return s.streamer.CurrentRect(), true
+}
+
+func (s *Session) handleAuth(pw string) {
+	authMu.Lock()
+	if time.Now().Before(authLockTil) {
+		left := int(time.Until(authLockTil).Seconds()) + 1
+		authMu.Unlock()
+		s.sendHub(map[string]any{"t": "auth", "ok": false, "error": "비밀번호를 여러 번 틀려 잠시 잠겼습니다. " + itoa(left) + "초 후 다시 시도하세요."})
+		return
+	}
+	authMu.Unlock()
+
+	c := getConfig()
+	if c.PasswordHash == "" {
+		s.sendHub(map[string]any{"t": "auth", "ok": false, "error": "원격 컴퓨터에 접속 비밀번호가 설정되어 있지 않습니다. 해당 컴퓨터의 SID Remote 설정에서 비밀번호를 먼저 지정하세요."})
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(c.PasswordHash), []byte(pw)) != nil {
+		authMu.Lock()
+		authFails++
+		if authFails >= 5 {
+			authFails = 0
+			authLockTil = time.Now().Add(60 * time.Second)
+		}
+		authMu.Unlock()
+		log.Printf("session %s: wrong password (%s)", s.sid, s.user)
+		s.sendHub(map[string]any{"t": "auth", "ok": false, "error": "비밀번호가 올바르지 않습니다."})
+		return
+	}
+	authMu.Lock()
+	authFails = 0
+	authMu.Unlock()
+	s.authed.Store(true)
+	log.Printf("session %s: authenticated (%s)", s.sid, s.user)
+	s.sendHub(map[string]any{"t": "auth", "ok": true, "name": c.Name, "version": Version})
+	notifySessionsChanged()
+}
+
+// mDNS 후보 수집 끔 (불필요한 지연·로그 방지)
+var rtcAPI = func() *webrtc.API {
+	se := webrtc.SettingEngine{}
+	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	return webrtc.NewAPI(webrtc.WithSettingEngine(se))
+}()
+
+var iceServers = []webrtc.ICEServer{
+	{URLs: []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
+}
+
+func (s *Session) handleOffer(sdp *webrtc.SessionDescription) {
+	if sdp == nil {
+		return
+	}
+	pc, err := rtcAPI.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	if err != nil {
+		log.Printf("pc: %v", err)
+		return
+	}
+	s.mu.Lock()
+	if s.pc != nil {
+		s.pc.Close()
+	}
+	s.pc = pc
+	s.mu.Unlock()
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		init := c.ToJSON()
+		s.sendHub(map[string]any{"t": "ice", "cand": init})
+	})
+	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
+		log.Printf("session %s: pc %s", s.sid, st)
+		switch st {
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+			wasP2P := s.p2p.Swap(false)
+			if wasP2P && !s.hub.connected.Load() {
+				go s.Close()
+			} else if wasP2P && s.streamer != nil {
+				// 중계로 넘어감
+				s.relay.Store(true)
+				s.streamer.RequestFull()
+			}
+			notifySessionsChanged()
+		}
+	})
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		switch dc.Label() {
+		case "video":
+			s.mu.Lock()
+			s.video = dc
+			s.mu.Unlock()
+			dc.SetBufferedAmountLowThreshold(512 * 1024)
+			dc.OnOpen(func() {
+				s.p2p.Store(true)
+				log.Printf("session %s: P2P open", s.sid)
+				s.startStream()
+				if s.streamer != nil {
+					s.streamer.RequestFull()
+				}
+				notifySessionsChanged()
+			})
+		case "ctl":
+			s.mu.Lock()
+			s.ctl = dc
+			s.mu.Unlock()
+			dc.OnMessage(func(m webrtc.DataChannelMessage) {
+				s.HandleMessage(m.Data)
+			})
+		}
+	})
+
+	if err := pc.SetRemoteDescription(*sdp); err != nil {
+		log.Printf("setRemote: %v", err)
+		return
+	}
+	ans, err := pc.CreateAnswer(nil)
+	if err != nil {
+		log.Printf("answer: %v", err)
+		return
+	}
+	if err := pc.SetLocalDescription(ans); err != nil {
+		log.Printf("setLocal: %v", err)
+		return
+	}
+	s.sendHub(map[string]any{"t": "answer", "sdp": pc.LocalDescription()})
+	s.mu.Lock()
+	pend := s.pendC
+	s.pendC = nil
+	s.mu.Unlock()
+	for _, c := range pend {
+		pc.AddICECandidate(c)
+	}
+}
+
+func (s *Session) handleICE(c *webrtc.ICECandidateInit) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	pc := s.pc
+	if pc == nil || pc.RemoteDescription() == nil {
+		s.pendC = append(s.pendC, *c)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	pc.AddICECandidate(*c)
+}
+
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

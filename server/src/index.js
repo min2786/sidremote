@@ -1,0 +1,388 @@
+// SID Remote 중계 서버 (Cloudflare Worker + Durable Object)
+// - 관리자 로그인 / 계정 관리
+// - 원격 컴퓨터(에이전트) 등록·승인·목록
+// - 브라우저 ↔ 에이전트 연결 신호 교환 (WebRTC) 및 P2P 실패 시 화면 중계
+
+import { DurableObject } from 'cloudflare:workers';
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/')) {
+      const hub = env.HUB.get(env.HUB.idFromName('hub'));
+      return hub.fetch(request);
+    }
+    return env.ASSETS.fetch(request);
+  },
+};
+
+const TOKEN_TTL = 12 * 60 * 60 * 1000; // 12시간
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+
+function b64url(buf) {
+  let s = btoa(String.fromCharCode(...new Uint8Array(buf)));
+  return s.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function fromB64url(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(s);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+function randId(bytes = 16) {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+function hex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function sha256(s) {
+  return hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+}
+async function pbkdf2(password, saltB64) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: fromB64url(saltB64), iterations: 100000 },
+    key,
+    256
+  );
+  return b64url(bits);
+}
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+
+export class Hub extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.loginFails = new Map(); // ip → {n, until}
+    // 에이전트 keepalive 는 DO 를 깨우지 않고 자동 응답
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    ctx.blockConcurrencyWhile(async () => {
+      this.secret = await ctx.storage.get('secret');
+      if (!this.secret) {
+        this.secret = randId(32);
+        await ctx.storage.put('secret', this.secret);
+      }
+      const admins = await ctx.storage.get('admins');
+      if (!admins || Object.keys(admins).length === 0) {
+        const salt = randId(16);
+        await ctx.storage.put('admins', {
+          admin: { salt, hash: await pbkdf2('1111', salt), created: Date.now(), isDefault: true },
+        });
+      }
+    });
+  }
+
+  // ---------- 토큰 ----------
+  async hmac(data) {
+    const key = await crypto.subtle.importKey('raw', enc.encode(this.secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+  }
+  async makeToken(user, ver) {
+    const body = b64url(enc.encode(JSON.stringify({ u: user, v: ver, exp: Date.now() + TOKEN_TTL })));
+    return body + '.' + (await this.hmac(body));
+  }
+  async verifyToken(token) {
+    if (!token || !token.includes('.')) return null;
+    const [body, sig] = token.split('.');
+    if (!safeEqual(sig, await this.hmac(body))) return null;
+    let p;
+    try {
+      p = JSON.parse(dec.decode(fromB64url(body)));
+    } catch {
+      return null;
+    }
+    if (p.exp < Date.now()) return null;
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    const a = admins[p.u];
+    // 비밀번호 변경·계정 삭제 시 기존 토큰 무효화
+    if (!a || (a.tokenVer || 0) !== p.v) return null;
+    return p.u;
+  }
+  async authUser(request) {
+    const h = request.headers.get('Authorization') || '';
+    const t = h.startsWith('Bearer ') ? h.slice(7) : new URL(request.url).searchParams.get('token');
+    return this.verifyToken(t);
+  }
+
+  // ---------- 상태 ----------
+  async getAgents() {
+    return (await this.ctx.storage.get('agents')) || {};
+  }
+  agentSocket(id) {
+    return this.ctx.getWebSockets('agent:' + id)[0];
+  }
+  viewerSockets(agentId) {
+    return this.ctx.getWebSockets('va:' + agentId);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const p = url.pathname;
+    try {
+      if (p === '/ws/agent') return this.agentConnect(request, url);
+      if (p === '/ws/viewer') return this.viewerConnect(request, url);
+      if (p === '/api/login' && request.method === 'POST') return this.login(request);
+
+      const user = await this.authUser(request);
+      if (!user) return json({ error: '로그인이 필요합니다.' }, 401);
+
+      if (p === '/api/me') {
+        const admins = await this.ctx.storage.get('admins');
+        return json({ username: user, isDefault: !!admins[user]?.isDefault });
+      }
+      if (p === '/api/agents' && request.method === 'GET') return this.listAgents();
+      let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})$/);
+      if (m && request.method === 'POST') return this.updateAgent(m[1], await request.json());
+      if (m && request.method === 'DELETE') return this.deleteAgent(m[1]);
+      if (p === '/api/admins' && request.method === 'GET') return this.listAdmins();
+      if (p === '/api/admins' && request.method === 'POST') return this.addAdmin(await request.json());
+      m = p.match(/^\/api\/admins\/(.+)$/);
+      if (m && request.method === 'DELETE') return this.deleteAdmin(user, decodeURIComponent(m[1]));
+      if (p === '/api/password' && request.method === 'POST') return this.changePassword(user, await request.json());
+      return json({ error: 'not found' }, 404);
+    } catch (e) {
+      return json({ error: String(e?.message || e) }, 500);
+    }
+  }
+
+  // ---------- 관리자 ----------
+  async login(request) {
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const f = this.loginFails.get(ip);
+    if (f && f.until > Date.now()) {
+      return json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.' }, 429);
+    }
+    const { username = '', password = '' } = await request.json();
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    const a = admins[username];
+    if (!a || !safeEqual(await pbkdf2(password, a.salt), a.hash)) {
+      const n = (f?.n || 0) + 1;
+      this.loginFails.set(ip, { n: n >= 10 ? 0 : n, until: n >= 10 ? Date.now() + 10 * 60 * 1000 : 0 });
+      return json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' }, 401);
+    }
+    this.loginFails.delete(ip);
+    return json({ token: await this.makeToken(username, a.tokenVer || 0), username, isDefault: !!a.isDefault });
+  }
+
+  async listAdmins() {
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    return json(Object.entries(admins).map(([u, a]) => ({ username: u, created: a.created })));
+  }
+
+  async addAdmin({ username = '', password = '' }) {
+    username = String(username).trim();
+    if (!/^[A-Za-z0-9._@-]{3,32}$/.test(username)) return json({ error: '아이디는 영문/숫자 3~32자로 입력하세요.' }, 400);
+    if (String(password).length < 4) return json({ error: '비밀번호는 4자 이상이어야 합니다.' }, 400);
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    if (admins[username]) return json({ error: '이미 있는 아이디입니다.' }, 400);
+    const salt = randId(16);
+    admins[username] = { salt, hash: await pbkdf2(password, salt), created: Date.now() };
+    await this.ctx.storage.put('admins', admins);
+    return json({ ok: true });
+  }
+
+  async deleteAdmin(me, username) {
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    if (username === me) return json({ error: '현재 로그인한 계정은 삭제할 수 없습니다.' }, 400);
+    if (!admins[username]) return json({ error: '없는 계정입니다.' }, 404);
+    delete admins[username];
+    await this.ctx.storage.put('admins', admins);
+    return json({ ok: true });
+  }
+
+  async changePassword(user, { current = '', next = '' }) {
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    const a = admins[user];
+    if (!safeEqual(await pbkdf2(current, a.salt), a.hash)) return json({ error: '현재 비밀번호가 올바르지 않습니다.' }, 400);
+    if (String(next).length < 4) return json({ error: '새 비밀번호는 4자 이상이어야 합니다.' }, 400);
+    a.salt = randId(16);
+    a.hash = await pbkdf2(next, a.salt);
+    a.isDefault = false;
+    a.tokenVer = (a.tokenVer || 0) + 1;
+    await this.ctx.storage.put('admins', admins);
+    return json({ ok: true, token: await this.makeToken(user, a.tokenVer) });
+  }
+
+  // ---------- 원격 컴퓨터 ----------
+  async listAgents() {
+    const agents = await this.getAgents();
+    const list = Object.values(agents).map((a) => ({
+      id: a.id,
+      name: a.name,
+      approved: a.approved,
+      version: a.version,
+      os: a.os,
+      lastSeen: a.lastSeen,
+      created: a.created,
+      ip: a.ip,
+      online: !!this.agentSocket(a.id),
+      viewers: this.viewerSockets(a.id).length,
+    }));
+    list.sort((x, y) => (y.online - x.online) || (x.approved === y.approved ? x.name.localeCompare(y.name) : x.approved ? 1 : -1));
+    return json(list);
+  }
+
+  async updateAgent(id, body) {
+    const agents = await this.getAgents();
+    const a = agents[id];
+    if (!a) return json({ error: '없는 컴퓨터입니다.' }, 404);
+    if (typeof body.name === 'string' && body.name.trim()) a.name = body.name.trim().slice(0, 40);
+    if (typeof body.approved === 'boolean') a.approved = body.approved;
+    if (body.name) a.customName = true;
+    await this.ctx.storage.put('agents', agents);
+    const ws = this.agentSocket(id);
+    if (ws) ws.send(JSON.stringify({ t: 'status', approved: a.approved }));
+    return json({ ok: true });
+  }
+
+  async deleteAgent(id) {
+    const agents = await this.getAgents();
+    delete agents[id];
+    await this.ctx.storage.put('agents', agents);
+    const ws = this.agentSocket(id);
+    if (ws) ws.close(4003, 'deleted');
+    return json({ ok: true });
+  }
+
+  // ---------- WebSocket: 에이전트 ----------
+  async agentConnect(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
+    const id = url.searchParams.get('id') || '';
+    const secret = url.searchParams.get('secret') || '';
+    if (!/^[A-Za-z0-9_-]{4,64}$/.test(id) || secret.length < 16) return new Response('bad request', { status: 400 });
+
+    const agents = await this.getAgents();
+    const secretHash = await sha256(secret);
+    let a = agents[id];
+    if (a && !safeEqual(a.secretHash, secretHash)) return new Response('forbidden', { status: 403 });
+    if (!a) {
+      a = agents[id] = { id, secretHash, approved: false, created: Date.now() };
+    }
+    if (!a.customName) a.name = (url.searchParams.get('name') || id).slice(0, 40);
+    a.version = (url.searchParams.get('version') || '').slice(0, 20);
+    a.os = (url.searchParams.get('os') || '').slice(0, 20);
+    a.ip = request.headers.get('CF-Connecting-IP') || '';
+    a.lastSeen = Date.now();
+    await this.ctx.storage.put('agents', agents);
+
+    // 같은 ID 의 이전 연결 정리
+    for (const old of this.ctx.getWebSockets('agent:' + id)) old.close(4000, 'replaced');
+
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], ['agent:' + id]);
+    pair[1].serializeAttachment({ kind: 'agent', id });
+    pair[1].send(JSON.stringify({ t: 'status', approved: a.approved }));
+    // 연결 중인 뷰어가 있었다면 다시 연결 알림
+    for (const v of this.viewerSockets(id)) {
+      const att = v.deserializeAttachment();
+      pair[1].send(JSON.stringify({ t: 'open', sid: att.sid, user: att.user }));
+    }
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  // ---------- WebSocket: 브라우저(뷰어) ----------
+  async viewerConnect(request, url) {
+    if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
+    const user = await this.verifyToken(url.searchParams.get('token'));
+    if (!user) return new Response('unauthorized', { status: 401 });
+    const agentId = url.searchParams.get('agent') || '';
+    const agents = await this.getAgents();
+    const a = agents[agentId];
+
+    const pair = new WebSocketPair();
+    const ws = pair[1];
+    const sid = randId(9);
+    this.ctx.acceptWebSocket(ws, ['va:' + agentId, 'viewer:' + sid]);
+    ws.serializeAttachment({ kind: 'viewer', sid, agentId, user });
+
+    const agentWs = this.agentSocket(agentId);
+    if (!a) ws.send(JSON.stringify({ t: 'error', error: '등록되지 않은 컴퓨터입니다.' }));
+    else if (!a.approved) ws.send(JSON.stringify({ t: 'error', error: '아직 승인되지 않은 컴퓨터입니다. 관리 화면에서 승인해 주세요.' }));
+    else if (!agentWs) ws.send(JSON.stringify({ t: 'error', error: '컴퓨터가 꺼져 있거나 오프라인입니다.' }));
+    else {
+      ws.send(JSON.stringify({ t: 'ready', sid, name: a.name }));
+      agentWs.send(JSON.stringify({ t: 'open', sid, user }));
+    }
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  async webSocketMessage(ws, message) {
+    const att = ws.deserializeAttachment();
+    if (!att) return;
+    if (att.kind === 'agent') {
+      if (typeof message === 'string') {
+        let m;
+        try {
+          m = JSON.parse(message);
+        } catch {
+          return;
+        }
+        if (!m.sid) return;
+        const v = this.ctx.getWebSockets('viewer:' + m.sid)[0];
+        if (v) v.send(message);
+      } else {
+        // [sid 길이][sid][payload] → 뷰어에게 payload 만 전달
+        const b = new Uint8Array(message);
+        const n = b[0];
+        const sid = dec.decode(b.subarray(1, 1 + n));
+        const v = this.ctx.getWebSockets('viewer:' + sid)[0];
+        if (v) v.send(b.subarray(1 + n));
+      }
+      return;
+    }
+    if (att.kind === 'viewer') {
+      if (typeof message !== 'string' || message.length > 1_000_000) return;
+      let m;
+      try {
+        m = JSON.parse(message);
+      } catch {
+        return;
+      }
+      m.sid = att.sid;
+      const agentWs = this.agentSocket(att.agentId);
+      if (agentWs) agentWs.send(JSON.stringify(m));
+      else ws.send(JSON.stringify({ t: 'error', error: '원격 컴퓨터와 연결이 끊어졌습니다.' }));
+    }
+  }
+
+  async webSocketClose(ws, code) {
+    const att = ws.deserializeAttachment();
+    if (!att) return;
+    if (att.kind === 'viewer') {
+      const agentWs = this.agentSocket(att.agentId);
+      if (agentWs) agentWs.send(JSON.stringify({ t: 'close', sid: att.sid }));
+    } else if (att.kind === 'agent') {
+      // 다른 연결로 대체된 경우가 아니면 뷰어에게 알림 (P2P 는 계속될 수 있음)
+      if (code !== 4000) {
+        for (const v of this.viewerSockets(att.id)) {
+          try {
+            v.send(JSON.stringify({ t: 'agent-offline' }));
+          } catch {}
+        }
+        const agents = await this.getAgents();
+        if (agents[att.id]) {
+          agents[att.id].lastSeen = Date.now();
+          await this.ctx.storage.put('agents', agents);
+        }
+      }
+    }
+    try {
+      ws.close(1000);
+    } catch {}
+  }
+
+  async webSocketError(ws) {
+    return this.webSocketClose(ws, 1011);
+  }
+}

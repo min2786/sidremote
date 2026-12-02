@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SID Remote 설정</title>
+<link rel="icon" href="/symbol.png">
+<style>
+  :root { --lime:#9ccc2a; --lime2:#e6dc2c; --ink:#2f3133; --muted:#7a7f86; --line:#e8eaee; --bg:#f6f7f4; --red:#e5484d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Pretendard Variable",Pretendard,"Malgun Gothic","Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:22px 32px; background:#fff; border-bottom:1px solid var(--line); }
+  header img { height:34px; }
+  header .tag { font-size:13px; color:var(--muted); }
+  main { max-width:720px; margin:28px auto 60px; padding:0 20px; display:grid; gap:18px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:16px; padding:22px 24px; }
+  h2 { margin:0 0 14px; font-size:16px; }
+  .status { display:flex; gap:14px; align-items:center; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#c9ccd1; flex:none; }
+  .dot.on { background:var(--lime); box-shadow:0 0 0 4px rgba(156,204,42,.2); }
+  .dot.wait { background:#f5a524; }
+  .dot.off { background:var(--red); }
+  .big { font-size:18px; font-weight:700; }
+  .sub { color:var(--muted); font-size:13px; margin-top:2px; word-break:break-all; }
+  .id { font-family:Consolas,monospace; font-size:22px; letter-spacing:2px; font-weight:700; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 6px; }
+  input[type=text], input[type=password], select { width:100%; padding:11px 13px; border:1px solid #d9dce1; border-radius:10px; font:inherit; font-size:15px; background:#fff; }
+  input:focus, select:focus { outline:none; border-color:var(--lime); box-shadow:0 0 0 3px rgba(156,204,42,.2); }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .check { display:flex; align-items:center; gap:8px; margin-top:12px; color:var(--ink); font-size:14px; }
+  button { font:inherit; font-size:14px; padding:11px 18px; border-radius:10px; border:1px solid #d9dce1; background:#fff; cursor:pointer; }
+  button.primary { background:linear-gradient(135deg,var(--lime),var(--lime2)); border:none; color:#1f2a05; font-weight:700; }
+  button.danger { color:var(--red); border-color:#f3c5c6; }
+  .actions { display:flex; gap:10px; margin-top:18px; align-items:center; flex-wrap:wrap; }
+  .msg { font-size:13px; }
+  .msg.err { color:var(--red); } .msg.ok { color:#5a8a00; }
+  .warn { background:#fff8e6; border:1px solid #f5dca0; color:#8a5a00; padding:12px 14px; border-radius:10px; font-size:14px; margin-bottom:6px; }
+  ul.sess { list-style:none; padding:0; margin:0; }
+  ul.sess li { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:13px; margin-top:14px; }
+  footer { text-align:center; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="/logo.png" alt="sid">
+  <span class="tag">SID Remote · 원격 지원 프로그램</span>
+</header>
+<main>
+  <section class="card">
+    <div class="status">
+      <span class="dot" id="dot"></span>
+      <div style="flex:1">
+        <div class="big" id="stTitle">확인 중...</div>
+        <div class="sub" id="stSub"></div>
+      </div>
+      <div style="text-align:right">
+        <div class="sub">컴퓨터 ID</div>
+        <div class="id" id="agentId">-</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="sessCard" hidden>
+    <h2>지금 이 컴퓨터를 제어 중인 연결</h2>
+    <ul class="sess" id="sessList"></ul>
+    <div class="actions"><button class="danger" id="btnDisc">모든 연결 끊기</button></div>
+  </section>
+
+  <section class="card">
+    <h2>접속 설정</h2>
+    <div class="warn" id="pwWarn" hidden>아직 접속 비밀번호가 없습니다. 비밀번호를 정해야 원격으로 접속할 수 있습니다.</div>
+    <label for="name">컴퓨터 이름 (관리 화면에 표시)</label>
+    <input type="text" id="name" maxlength="40">
+    <div class="row">
+      <div>
+        <label for="pw">접속 비밀번호 <span id="pwHint"></span></label>
+        <input type="password" id="pw" autocomplete="new-password" placeholder="변경할 때만 입력">
+      </div>
+      <div>
+        <label for="pw2">비밀번호 확인</label>
+        <input type="password" id="pw2" autocomplete="new-password">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="quality">기본 화질</label>
+        <select id="quality">
+          <option value="speed">속도 우선 (저화질)</option>
+          <option value="balanced">균형</option>
+          <option value="quality">화질 우선</option>
+        </select>
+      </div>
+      <div>
+        <label for="fps">최대 프레임 (초당)</label>
+        <select id="fps"><option>15</option><option>24</option><option>30</option><option>45</option><option>60</option></select>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" id="autostart"> Windows 시작 시 자동 실행</label>
+    <label class="check"><input type="checkbox" id="autoUpdate"> 새 버전 자동 업데이트</label>
+    <details>
+      <summary>고급 설정</summary>
+      <label for="server">중계 서버 주소</label>
+      <input type="text" id="server">
+    </details>
+    <div class="actions">
+      <button class="primary" id="btnSave">저장</button>
+      <span class="msg" id="saveMsg"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>업데이트</h2>
+    <div class="sub">현재 버전 <b id="ver">-</b> <span id="updStatus"></span></div>
+    <div class="actions"><button id="btnUpd">지금 업데이트 확인</button><span class="msg" id="updMsg"></span></div>
+  </section>
+  <footer>© SID · 이 창을 닫아도 프로그램은 작업 표시줄 트레이에서 계속 실행됩니다.</footer>
+</main>
+<script>
+const key = new URLSearchParams(location.search).get('k');
+const $ = id => document.getElementById(id);
+let loaded = false;
+
+async function api(path, body) {
+  const r = await fetch(path + (body ? '' : '?k=' + key), body ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Key': key }, body: JSON.stringify(body)
+  } : {});
+  return r.json();
+}
+
+async function refresh() {
+  let s;
+  try { s = await api('/api/state'); } catch { $('stTitle').textContent = '프로그램이 종료되었습니다'; $('dot').className = 'dot off'; return; }
+  const dot = $('dot');
+  if (!s.connected) { dot.className = 'dot off'; $('stTitle').textContent = '서버에 연결되지 않음'; $('stSub').textContent = s.lastError || '연결을 다시 시도하는 중입니다...'; }
+  else if (!s.approved) { dot.className = 'dot wait'; $('stTitle').textContent = '관리자 승인 대기 중'; $('stSub').textContent = '관리 웹페이지에서 이 컴퓨터(ID ' + s.agentId + ')를 승인해 주세요.'; }
+  else if (!s.hasPassword) { dot.className = 'dot wait'; $('stTitle').textContent = '비밀번호를 설정해 주세요'; $('stSub').textContent = '서버에는 연결되었지만 접속 비밀번호가 없습니다.'; }
+  else { dot.className = 'dot on'; $('stTitle').textContent = '원격 접속 준비 완료'; $('stSub').textContent = s.serverUrl; }
+  $('agentId').textContent = s.agentId.replace(/(.{4})(?=.)/g, '$1 ');
+  $('ver').textContent = s.version;
+  $('updStatus').textContent = s.updateStatus ? '· ' + s.updateStatus : '';
+  $('pwWarn').hidden = s.hasPassword;
+  $('pwHint').textContent = s.hasPassword ? '(설정됨)' : '(필수)';
+  const list = s.sessions || [];
+  $('sessCard').hidden = list.length === 0;
+  $('sessList').innerHTML = list.map(x => `<li><span>👤 ${esc(x.user)}</span><span class="sub">${x.since} 부터 · ${esc(x.transport)}</span></li>`).join('');
+  if (!loaded) {
+    loaded = true;
+    $('name').value = s.name; $('server').value = s.serverUrl; $('quality').value = s.quality;
+    $('fps').value = String(s.maxFps); $('autostart').checked = s.autostart; $('autoUpdate').checked = s.autoUpdate;
+    if (!s.hasPassword) $('pw').focus();
+  }
+}
+function esc(t) { return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+$('btnSave').onclick = async () => {
+  const m = $('saveMsg'); m.className = 'msg';
+  if ($('pw').value !== $('pw2').value) { m.className = 'msg err'; m.textContent = '비밀번호 확인이 일치하지 않습니다.'; return; }
+  const r = await api('/api/save', {
+    name: $('name').value, password: $('pw').value, serverUrl: $('server').value,
+    quality: $('quality').value, maxFps: Number($('fps').value),
+    autostart: $('autostart').checked, autoUpdate: $('autoUpdate').checked
+  });
+  if (r.ok) { m.className = 'msg ok'; m.textContent = '저장했습니다.'; $('pw').value = $('pw2').value = ''; refresh(); }
+  else { m.className = 'msg err'; m.textContent = r.error; }
+};
+$('btnDisc').onclick = async () => { await api('/api/disconnect', {}); refresh(); };
+$('btnUpd').onclick = async () => {
+  $('updMsg').textContent = '확인 중...';
+  const r = await api('/api/update', {});
+  $('updMsg').textContent = r.message || '';
+};
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

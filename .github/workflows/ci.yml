@@ -1,0 +1,33 @@
+# 코드를 올릴 때마다 빌드가 깨지지 않았는지 확인
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: 빌드 확인 (Windows / 테스트용 Linux)
+        working-directory: agent
+        run: |
+          GOOS=windows GOARCH=amd64 go vet ./... || true
+          GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui" -o /tmp/SIDRemote.exe .
+          go build -o /tmp/agent .
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 서버 문법 확인
+        working-directory: server
+        run: node --check src/index.js && node --check public/app.js && node --check public/viewer.js
