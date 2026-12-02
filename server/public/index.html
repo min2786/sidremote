@@ -20,6 +20,8 @@
     <input id="lu" autocomplete="username" required>
     <label for="lp">비밀번호</label>
     <input id="lp" type="password" autocomplete="current-password" required>
+    <label class="showpw"><input type="checkbox" id="lpShow"> 비밀번호 보기</label>
+    <div class="hint" id="loginHint"></div>
     <button class="primary" type="submit">로그인</button>
     <div class="err" id="loginErr"></div>
   </form>
@@ -80,6 +82,19 @@
       </form>
     </div>
   </main>
+</div>
+
+<!-- 비밀번호 재설정 창 -->
+<div class="modal-bg" id="resetModal" hidden>
+  <form class="modal" id="resetForm">
+    <h3><span id="resetUser"></span> 비밀번호 재설정</h3>
+    <p>새 비밀번호를 두 번 입력하세요. (4자 이상)</p>
+    <label>새 비밀번호</label><input type="password" id="rp1" autocomplete="new-password" required minlength="4">
+    <label>새 비밀번호 확인</label><input type="password" id="rp2" autocomplete="new-password" required>
+    <label class="showpw"><input type="checkbox" id="rpShow"> 입력한 비밀번호 보기</label>
+    <div class="err" id="rpErr"></div>
+    <div class="btns"><button type="button" id="rpCancel">취소</button><button class="primary">변경</button></div>
+  </form>
 </div>
 
 <script src="/app.js"></script>

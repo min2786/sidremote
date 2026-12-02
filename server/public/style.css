@@ -128,3 +128,7 @@ table td:last-child button { margin-left: 6px; }
 .upd-msg.error { color: #ff9a9d; background: rgba(255,93,98,.08); }
 .upd-msg.waiting { color: #f7cd7c; background: rgba(245,177,61,.08); }
 .dot-new { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--red); margin-right: 5px; vertical-align: 1px; }
+
+.showpw { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; margin-top: 10px; cursor: pointer; }
+.showpw input { width: auto; margin: 0; accent-color: var(--lime); }
+.hint { color: #f7cd7c; font-size: 13px; margin-top: 8px; min-height: 0; }

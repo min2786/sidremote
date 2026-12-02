@@ -54,6 +54,12 @@ async function pbkdf2(password, saltB64) {
   );
   return b64url(bits);
 }
+// 아이디는 대소문자·앞뒤 공백 무시
+function findUser(admins, name) {
+  const n = String(name || '').trim().toLowerCase();
+  return Object.keys(admins).find((k) => k.toLowerCase() === n) || n;
+}
+
 function safeEqual(a, b) {
   if (a.length !== b.length) return false;
   let r = 0;
@@ -126,10 +132,29 @@ export class Hub extends DurableObject {
     return this.ctx.getWebSockets('va:' + agentId);
   }
 
+  // 비상 복구: Cloudflare 설정에 ADMIN_RESET_PASSWORD 를 넣으면 admin 비밀번호가 그 값으로 바뀜 (값마다 한 번만 적용)
+  async applyEmergencyReset() {
+    const pw = this.env.ADMIN_RESET_PASSWORD;
+    if (!pw) return;
+    const marker = await sha256('reset:' + pw);
+    if ((await this.ctx.storage.get('resetMarker')) === marker) return;
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    const a = admins.admin || { created: Date.now() };
+    a.salt = randId(16);
+    a.hash = await pbkdf2(pw, a.salt);
+    a.isDefault = pw === '1111';
+    a.tokenVer = (a.tokenVer || 0) + 1;
+    admins.admin = a;
+    await this.ctx.storage.put('admins', admins);
+    await this.ctx.storage.put('resetMarker', marker);
+    this.loginFails.clear();
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const p = url.pathname;
     try {
+      await this.applyEmergencyReset();
       if (p === '/ws/agent') return this.agentConnect(request, url);
       if (p === '/ws/viewer') return this.viewerConnect(request, url);
       if (p === '/api/login' && request.method === 'POST') return this.login(request);
@@ -167,8 +192,9 @@ export class Hub extends DurableObject {
     if (f && f.until > Date.now()) {
       return json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.' }, 429);
     }
-    const { username = '', password = '' } = await request.json();
+    let { username = '', password = '' } = await request.json();
     const admins = (await this.ctx.storage.get('admins')) || {};
+    username = findUser(admins, username);
     const a = admins[username];
     if (!a || !safeEqual(await pbkdf2(password, a.salt), a.hash)) {
       const n = (f?.n || 0) + 1;
@@ -185,11 +211,11 @@ export class Hub extends DurableObject {
   }
 
   async addAdmin({ username = '', password = '' }) {
-    username = String(username).trim();
-    if (!/^[A-Za-z0-9._@-]{3,32}$/.test(username)) return json({ error: '아이디는 영문/숫자 3~32자로 입력하세요.' }, 400);
+    username = String(username).trim().toLowerCase();
+    if (!/^[a-z0-9._@-]{3,32}$/.test(username)) return json({ error: '아이디는 영문/숫자 3~32자로 입력하세요.' }, 400);
     if (String(password).length < 4) return json({ error: '비밀번호는 4자 이상이어야 합니다.' }, 400);
     const admins = (await this.ctx.storage.get('admins')) || {};
-    if (admins[username]) return json({ error: '이미 있는 아이디입니다.' }, 400);
+    if (admins[findUser(admins, username)]) return json({ error: '이미 있는 아이디입니다.' }, 400);
     const salt = randId(16);
     admins[username] = { salt, hash: await pbkdf2(password, salt), created: Date.now() };
     await this.ctx.storage.put('admins', admins);
@@ -198,6 +224,7 @@ export class Hub extends DurableObject {
 
   async deleteAdmin(me, username) {
     const admins = (await this.ctx.storage.get('admins')) || {};
+    username = findUser(admins, username);
     if (username === me) return json({ error: '현재 로그인한 계정은 삭제할 수 없습니다.' }, 400);
     if (!admins[username]) return json({ error: '없는 계정입니다.' }, 404);
     delete admins[username];
@@ -221,6 +248,7 @@ export class Hub extends DurableObject {
   // 로그인한 관리자가 다른(또는 자기) 계정 비밀번호를 새로 지정
   async resetPassword(me, username, { password = '' }) {
     const admins = (await this.ctx.storage.get('admins')) || {};
+    username = findUser(admins, username);
     const a = admins[username];
     if (!a) return json({ error: '없는 계정입니다.' }, 404);
     if (String(password).length < 4) return json({ error: '비밀번호는 4자 이상이어야 합니다.' }, 400);

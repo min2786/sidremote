@@ -201,24 +201,48 @@ document.addEventListener('click', async (e) => {
   if (!confirm(b.dataset.delAdmin + ' 계정을 삭제할까요?')) return;
   try { await api('/api/admins/' + encodeURIComponent(b.dataset.delAdmin), { method: 'DELETE' }); loadAdmins(); } catch (err) { toast(err.message); }
 });
-document.addEventListener('click', async (e) => {
+// 비밀번호 재설정 창
+let resetTarget = '';
+document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-reset-admin]');
   if (!b) return;
-  const u = b.dataset.resetAdmin;
-  const pw = prompt(`'${u}' 계정의 새 비밀번호를 입력하세요 (4자 이상)`);
-  if (pw === null) return;
-  if (pw.length < 4) { toast('비밀번호는 4자 이상이어야 합니다'); return; }
-  try {
-    const d = await api('/api/admins/' + encodeURIComponent(u) + '/password', { method: 'POST', body: { password: pw } });
-    if (d.token) { token = d.token; localStorage.setItem('sidr_token', token); }
-    toast(`'${u}' 비밀번호를 변경했습니다`);
-    if (d.isDefault !== undefined && u === $('#who').textContent.replace(' 님', '')) $('#defaultPwBanner').hidden = !d.isDefault;
-  } catch (err) { toast(err.message); }
+  resetTarget = b.dataset.resetAdmin;
+  $('#resetUser').textContent = "'" + resetTarget + "'";
+  $('#resetForm').reset(); $('#rpErr').textContent = '';
+  $('#rp1').type = $('#rp2').type = 'password';
+  $('#resetModal').hidden = false;
+  $('#rp1').focus();
 });
+$('#rpCancel').onclick = () => ($('#resetModal').hidden = true);
+$('#rpShow').onchange = (e) => ($('#rp1').type = $('#rp2').type = e.target.checked ? 'text' : 'password');
+$('#resetForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const p1 = $('#rp1').value, p2 = $('#rp2').value;
+  if (p1 !== p2) { $('#rpErr').textContent = '두 비밀번호가 일치하지 않습니다.'; return; }
+  if (/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(p1)) { $('#rpErr').textContent = '한글이 들어 있습니다. 한/영 키를 확인하세요.'; return; }
+  try {
+    const d = await api('/api/admins/' + encodeURIComponent(resetTarget) + '/password', { method: 'POST', body: { password: p1 } });
+    if (d.token) { token = d.token; localStorage.setItem('sidr_token', token); }
+    $('#resetModal').hidden = true;
+    toast(`'${resetTarget}' 비밀번호를 변경했습니다`);
+    if (resetTarget === $('#who').textContent.replace(' 님', '')) $('#defaultPwBanner').hidden = !d.isDefault;
+  } catch (err) { $('#rpErr').textContent = err.message; }
+};
+
+// 로그인 입력 도움말: 한글 입력·Caps Lock 경고
+$('#lpShow').onchange = (e) => ($('#lp').type = e.target.checked ? 'text' : 'password');
+function loginHint(e) {
+  const hangul = /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test($('#lu').value + $('#lp').value);
+  const caps = e && e.getModifierState && e.getModifierState('CapsLock');
+  $('#loginHint').textContent = hangul ? '한글이 입력되어 있습니다. 한/영 키를 확인하세요.' : caps ? 'Caps Lock 이 켜져 있습니다.' : '';
+}
+['keyup', 'input'].forEach((ev) => { $('#lu').addEventListener(ev, loginHint); $('#lp').addEventListener(ev, loginHint); });
+
 $('#pwForm').onsubmit = async (e) => {
   e.preventDefault();
   const m = $('#pwMsg'); m.className = 'err'; m.textContent = '';
   if ($('#pwNew').value !== $('#pwNew2').value) { m.textContent = '새 비밀번호 확인이 일치하지 않습니다.'; return; }
+  if (/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test($('#pwNew').value)) { m.textContent = '한글이 들어 있습니다. 한/영 키를 확인하세요.'; return; }
   try {
     const d = await api('/api/password', { method: 'POST', body: { current: $('#pwCur').value, next: $('#pwNew').value } });
     token = d.token; localStorage.setItem('sidr_token', token);
@@ -230,6 +254,7 @@ $('#addForm').onsubmit = async (e) => {
   e.preventDefault();
   const m = $('#addMsg'); m.className = 'err'; m.textContent = '';
   try {
+    if (/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test($('#addU').value + $('#addP').value)) throw new Error('한글이 들어 있습니다. 한/영 키를 확인하세요.');
     await api('/api/admins', { method: 'POST', body: { username: $('#addU').value.trim(), password: $('#addP').value } });
     m.className = 'err ok'; m.textContent = '추가했습니다.'; e.target.reset(); loadAdmins();
   } catch (err) { m.textContent = err.message; }
