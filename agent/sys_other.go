@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -129,3 +130,44 @@ func installFull() error                            { return errors.New("윈도�
 func overlayNotify(text string, seconds int) { log.Printf("notice: %s", text) }
 
 func cursorName() string { return "default" }
+
+// ---- 영상 압축 (개발용: 시험 화면 + 소프트웨어 압축) ----
+func ffmpegExe() string {
+	if os.Getenv("SIDREMOTE_NOVIDEO") != "" {
+		return ""
+	}
+	if p, err := exec.LookPath("ffmpeg"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func hideWindow(cmd *exec.Cmd) {}
+
+func videoCandidates() []encCandidate {
+	all := []encCandidate{
+		{"AV1", "libsvtav1", false, "소프트웨어"},
+		{"H265", "libx265", false, "소프트웨어"},
+		{"H264", "libx264", false, "소프트웨어"},
+	}
+	if v := os.Getenv("SIDREMOTE_VCODEC"); v != "" {
+		var out []encCandidate
+		for _, c := range all {
+			if c.Codec == v {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	return all
+}
+
+func videoInputArgs(tgt videoTarget, fps int, gpu bool) []string {
+	return []string{"-re", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=%d", tgt.W, tgt.H, fps), "-pix_fmt", "yuv420p"}
+}
+
+func videoTargetFor(r Rect) (videoTarget, bool) { return videoTarget{Output: 0, W: r.W, H: r.H}, true }
+func onDefaultDesktop() bool                    { return true }
+func ensureFFmpeg()                             {}
+func syncFFmpeg(rel *ghRelease) error           { return nil }
+func attachChild(cmd *exec.Cmd)                 {}

@@ -35,7 +35,9 @@
   #stage { position: fixed; top: 52px; left: 0; right: 0; bottom: 0; overflow: hidden; display: grid; place-items: center; }
   #stage.full { top: 0; }
   #stage.native { overflow: auto; place-items: start; }
-  #screen { display: block; background: #000; cursor: default; touch-action: none; image-rendering: auto; }
+  #screen, #vscreen { display: block; background: #000; cursor: default; touch-action: none; image-rendering: auto; }
+  #vscreen { object-fit: fill; outline: none; }
+  #screen[hidden], #vscreen[hidden] { display: none; }
   #overlay { position: fixed; inset: 0; display: grid; place-items: center; z-index: 50;
              background: radial-gradient(700px 400px at 50% 30%, rgba(168,210,46,.08), transparent 60%), rgba(13,14,16,.94); }
   #overlay .box { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 30px 28px; text-align: center; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
@@ -137,6 +139,7 @@
 <div id="fsHandle" hidden><span>⌄</span><img src="/logo-light.png" alt="sid"></div>
 
 <div id="stage"><canvas id="screen" width="1280" height="720" tabindex="0"></canvas>
+  <video id="vscreen" tabindex="0" muted playsinline autoplay hidden disablepictureinpicture></video>
   <div id="dropHint" hidden><div>여기에 놓으면 원격 컴퓨터로 보냅니다</div></div>
 </div>
 

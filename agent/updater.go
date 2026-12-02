@@ -225,6 +225,9 @@ func (a *App) CheckUpdate(source string) string {
 		return fail(ver, "업데이트 실패: 파일 검증(체크섬) 불일치")
 	}
 	a.setUpd(UpdateState{Phase: "installing", Version: ver, Message: "설치 중"})
+	if err := syncFFmpeg(rel); err != nil {
+		log.Printf("update: 압축 도구 갱신 실패 %v (프로그램 업데이트는 계속)", err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fail(ver, "업데이트 실패: "+err.Error())

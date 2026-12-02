@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -100,12 +101,34 @@ type Streamer struct {
 	statDelaySum, statDelayN float64
 	statBytes                int64
 	statLevels               map[int]int
+
+	// 하드웨어 영상 (video_stream.go)
+	vpipe                       *videoPipe
+	vkey                        string
+	vbr, vfails                 int
+	vPause, vLast               time.Time
+	vLoss, vFps                 float64
+	vStatAt, vDecided, vLevelAt time.Time
+	vGood                       int
+	videoUsed                   bool
+	vStatN, vFpsSum, vLossSum   float64
+	vKbpsSum                    float64
+	vLabel                      string
+	vW, vH                      int
 }
 
 // 접속 기록용 요약: "움직일 때 평균 24fps · 지연 35ms · 캡처·압축 18ms · 1920×1080"
 func (st *Streamer) Summary() string {
 	st.statMu.Lock()
 	defer st.statMu.Unlock()
+	if st.videoUsed && st.vStatN > 0 {
+		return fmt.Sprintf("하드웨어 영상 %s · 평균 %.0ffps · 손실 %.1f%% · %.1fMbps · %d×%d",
+			st.vLabel, st.vFpsSum/st.vStatN, st.vLossSum/st.vStatN, st.vKbpsSum/st.vStatN/1000, st.vW, st.vH)
+	}
+	if st.videoUsed && st.vStatN > 0 {
+		return fmt.Sprintf("하드웨어 영상 %s · 평균 %.0ffps · 손실 %.1f%% · %.1fMbps · %d×%d",
+			st.vLabel, st.vFpsSum/st.vStatN, st.vLossSum/st.vStatN, st.vKbpsSum/st.vStatN/1000, st.vW, st.vH)
+	}
 	if st.statFrames == 0 {
 		return ""
 	}
@@ -248,6 +271,11 @@ func (st *Streamer) Run() {
 
 	capt := newCapturer()
 	defer capt.Close()
+	defer func() {
+		if st.vpipe != nil {
+			st.vpipe.Stop()
+		}
+	}()
 
 	mons := enumMonitors()
 	lastEnum := time.Now()
@@ -273,7 +301,7 @@ func (st *Streamer) Run() {
 		auto := quality == "auto"
 		if !auto {
 			st.level = manualLevel(quality)
-		} else if time.Since(lastAdapt) > time.Second {
+		} else if time.Since(lastAdapt) > time.Second && st.vpipe == nil {
 			lastAdapt = time.Now()
 			st.adapt(&lastLevelChange)
 		}
@@ -299,6 +327,15 @@ func (st *Streamer) Run() {
 		if c := cursorName(); c != lastCursor {
 			lastCursor = c
 			st.s.sendCtl(map[string]any{"t": "cursor", "c": c})
+		}
+
+		// 하드웨어 영상으로 보낼 수 있으면 그쪽으로 (JPEG 처리는 건너뜀)
+		if time.Since(lastEnum) > time.Second {
+			mons = enumMonitors()
+			lastEnum = time.Now()
+		}
+		if st.videoStep(mons, auto, &lastSig, &prev) {
+			continue
 		}
 
 		// 흐름 제어: 브라우저가 그리기를 끝낸(ack) 프레임만큼만 앞서 보냄 → 지연 누적 방지

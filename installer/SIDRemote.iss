@@ -43,6 +43,8 @@ Name: "desktopicon"; Description: "바탕 화면에 바로 가기 만들기"; Fl
 
 [Files]
 Source: "..\dist\SIDRemote.exe"; DestDir: "{app}"; Flags: ignoreversion
+; 하드웨어 영상 압축 도구 (H.264/H.265/AV1, GPU 화면 캡처)
+Source: "..\dist\ffmpeg-sid.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{commonprograms}\SID Remote"; Filename: "{app}\SIDRemote.exe"; Parameters: "--settings"
@@ -67,6 +69,8 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM SIDRemote.exe"; Flags: runhi
 [UninstallDelete]
 Type: files; Name: "{app}\SIDRemote.exe.old"
 Type: files; Name: "{app}\SIDRemote.exe.new"
+Type: files; Name: "{app}\ffmpeg-sid.exe.old"
+Type: files; Name: "{app}\ffmpeg-sid.exe.new"
 
 [Code]
 procedure RunHidden(const Exe, Params: String);

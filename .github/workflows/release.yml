@@ -19,7 +19,29 @@ permissions:
   contents: write
 
 jobs:
+  # 하드웨어 영상 압축 도구(최소 FFmpeg) — 스크립트가 바뀔 때만 새로 빌드
+  ffmpeg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-sid.exe
+          key: ffmpeg-sid-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: 빌드 도구
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q mingw-w64 nasm
+      - name: FFmpeg 빌드
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg.sh "$PWD/ffmpeg-sid.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-sid
+          path: ffmpeg-sid.exe
+
   build:
+    needs: ffmpeg
     runs-on: windows-latest
     defaults:
       run:
@@ -31,6 +53,11 @@ jobs:
         with:
           go-version-file: agent/go.mod
           cache-dependency-path: agent/go.sum
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-sid
+          path: dist
 
       - name: 버전 결정
         id: ver
@@ -71,7 +98,7 @@ jobs:
       - name: 체크섬
         working-directory: dist
         run: |
-          $lines = foreach ($f in @("SIDRemote.exe", "SIDRemote-Setup.exe")) {
+          $lines = foreach ($f in @("SIDRemote.exe", "SIDRemote-Setup.exe", "ffmpeg-sid.exe")) {
             "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f
           }
           $lines | Set-Content -Encoding ascii checksums.txt
@@ -91,4 +118,5 @@ jobs:
           files: |
             dist/SIDRemote-Setup.exe
             dist/SIDRemote.exe
+            dist/ffmpeg-sid.exe
             dist/checksums.txt

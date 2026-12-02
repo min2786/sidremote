@@ -5,6 +5,9 @@ const token = localStorage.getItem('sidr_token');
 const agentId = new URLSearchParams(location.search).get('id');
 const canvas = $('#screen');
 const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+const vid = $('#vscreen');           // 하드웨어 영상(H.264/H.265/AV1)
+let videoMode = false, videoLabel = '';
+const disp = () => (videoMode ? vid : canvas); // 지금 보이는 화면 요소
 const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
 let ws, pc, dcVideo, dcCtl, dcFile;
@@ -140,7 +143,7 @@ function onMessage(m) {
       rtt = performance.now() - m.n;
       break;
     case 'cursor':
-      canvas.style.cursor = /^[a-z-]+$/.test(m.c || '') ? m.c : 'default';
+      canvas.style.cursor = vid.style.cursor = /^[a-z-]+$/.test(m.c || '') ? m.c : 'default';
       break;
     case 'qlevel':
       qLevelName = m.name || '';
@@ -157,7 +160,18 @@ function onMessage(m) {
 
 // ---------- WebRTC ----------
 let relayTimer;
-let iceCfg = null;
+let iceCfg = null, vReceiver = null;
+// 이 브라우저가 재생할 수 있는 영상 규격 (H.265 는 크롬·사파리에서 GPU 가 있을 때만 나옴)
+function videoCodecs() {
+  if (localStorage.getItem('sidr_novideo')) return [];
+  const caps = (window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video')) || { codecs: [] };
+  const names = new Set(caps.codecs.map((c) => c.mimeType.toLowerCase()));
+  const out = [];
+  if (names.has('video/av1')) out.push('AV1');
+  if (names.has('video/h265')) out.push('H265');
+  if (names.has('video/h264')) out.push('H264');
+  return out;
+}
 async function startRTC() {
   try {
     // 서버에서 STUN/TURN 정보 받기 (TURN 이 있으면 방화벽 뒤에서도 UDP 중계)
@@ -169,6 +183,15 @@ async function startRTC() {
     dcVideo = pc.createDataChannel('video', { ordered: true });
     dcVideo.binaryType = 'arraybuffer';
     dcCtl = pc.createDataChannel('ctl', { ordered: true });
+    // 하드웨어 영상 받기 (원격 PC 가 지원하면 이걸로, 아니면 기존 방식)
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.ontrack = (e) => {
+      try { e.receiver.jitterBufferTarget = 0; } catch {}   // 재생 대기 최소화 (지연 ↓)
+      try { e.receiver.playoutDelayHint = 0; } catch {}
+      vid.srcObject = new MediaStream([e.track]);
+      vid.play().catch(() => {});
+      vReceiver = e.receiver;
+    };
     dcFile = pc.createDataChannel('file', { ordered: true });
     dcFile.binaryType = 'arraybuffer';
     dcFile.bufferedAmountLowThreshold = 1 << 20;
@@ -184,7 +207,7 @@ async function startRTC() {
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    wsSend({ t: 'offer', sdp: pc.localDescription, ice: iceCfg.iceServers });
+    wsSend({ t: 'offer', sdp: pc.localDescription, ice: iceCfg.iceServers, vcodecs: videoCodecs() });
     // TURN 이 있으면 조금 더 기다림 (중계 경로를 찾는 시간)
     relayTimer = setTimeout(() => { if (transport !== 'p2p') useRelay(); }, iceCfg.turn ? 9000 : 6000);
   } catch (e) {
@@ -215,7 +238,7 @@ function useRelay() {
 let connectedOnce = false;
 function afterConnected() {
   overlay(null);
-  canvas.focus();
+  disp().focus();
   if (connectedOnce) { send({ t: 'refresh' }); return; }
   connectedOnce = true;
   const saved = JSON.parse(localStorage.getItem('sidr_view_' + agentId) || 'null');
@@ -264,6 +287,11 @@ function onVideo(buf) {
 
 function applyScreen(info) {
   screenInfo = info;
+  videoMode = !!info.video;
+  videoLabel = info.video || '';
+  vid.hidden = !videoMode;
+  canvas.hidden = videoMode;
+  if (videoMode) { vid.width = info.w; vid.height = info.h; }
   if (canvas.width !== info.w || canvas.height !== info.h) {
     canvas.width = info.w; canvas.height = info.h;
   }
@@ -308,11 +336,14 @@ $('#btnNext').onclick = () => setView('single', screenInfo.mode === 'all' ? 0 : 
 function layout() {
   const stage = $('#stage');
   stage.classList.toggle('native', !fit);
-  if (!fit) { canvas.style.width = canvas.width + 'px'; canvas.style.height = canvas.height + 'px'; return; }
-  const W = stage.clientWidth, H = stage.clientHeight;
-  const s = Math.min(W / canvas.width, H / canvas.height);
-  canvas.style.width = Math.floor(canvas.width * s) + 'px';
-  canvas.style.height = Math.floor(canvas.height * s) + 'px';
+  const w = screenInfo.w || canvas.width, h = screenInfo.h || canvas.height;
+  for (const el of [canvas, vid]) {
+    if (!fit) { el.style.width = w + 'px'; el.style.height = h + 'px'; continue; }
+    const W = stage.clientWidth, H = stage.clientHeight;
+    const s = Math.min(W / w, H / h);
+    el.style.width = Math.floor(w * s) + 'px';
+    el.style.height = Math.floor(h * s) + 'px';
+  }
 }
 window.addEventListener('resize', layout);
 $('#btnFit').onclick = () => {
@@ -412,7 +443,7 @@ $('#btnClipGet').onclick = () => send({ t: 'clip-get' });
 // ---------- 입력 ----------
 const live = () => authed && transport !== 'none' && $('#overlay').hidden;
 function norm(e) {
-  const r = canvas.getBoundingClientRect();
+  const r = disp().getBoundingClientRect();
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 }
 let moveTimer = null, lastMove = null, lastMoveSent = 0;
@@ -420,7 +451,8 @@ function flushMove() {
   moveTimer = null;
   if (lastMove) { send({ t: 'mm', ...lastMove }); lastMove = null; lastMoveSent = performance.now(); }
 }
-canvas.addEventListener('pointermove', (e) => {
+for (const el of [canvas, vid]) {
+el.addEventListener('pointermove', (e) => {
   if (!live()) return;
   lastMove = norm(e);
   const gap = transport === 'relay' ? 33 : 8;
@@ -428,24 +460,24 @@ canvas.addEventListener('pointermove', (e) => {
   if (dt >= gap) flushMove();
   else if (!moveTimer) moveTimer = setTimeout(flushMove, gap - dt);
 });
-canvas.addEventListener('pointerdown', (e) => {
+el.addEventListener('pointerdown', (e) => {
   if (!live()) return;
   e.preventDefault();
-  canvas.focus();
-  canvas.setPointerCapture(e.pointerId);
+  el.focus();
+  el.setPointerCapture(e.pointerId);
   flushMove();
   send({ t: 'mb', b: e.button, down: true, ...norm(e) });
 });
-canvas.addEventListener('pointerup', (e) => {
+el.addEventListener('pointerup', (e) => {
   if (!live()) return;
   e.preventDefault();
   flushMove();
   send({ t: 'mb', b: e.button, down: false, ...norm(e) });
 });
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('auxclick', (e) => e.preventDefault());
+el.addEventListener('contextmenu', (e) => e.preventDefault());
+el.addEventListener('auxclick', (e) => e.preventDefault());
 let wheelAcc = { x: 0, y: 0 }, wheelTimer = null;
-canvas.addEventListener('wheel', (e) => {
+el.addEventListener('wheel', (e) => {
   if (!live()) return;
   e.preventDefault();
   const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
@@ -457,6 +489,7 @@ canvas.addEventListener('wheel', (e) => {
     if (dx || dy) send({ t: 'wh', dx, dy });
   }, 16);
 }, { passive: false });
+}
 
 window.addEventListener('keydown', (e) => {
   if (!live()) return;
@@ -481,9 +514,36 @@ window.addEventListener('blur', () => { if (live()) send({ t: 'release' }); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && live()) send({ t: 'release' }); });
 
 // ---------- 상태 표시 ----------
-setInterval(() => {
+let vPrev = null;
+async function videoStats() {
+  if (!vReceiver) return null;
+  try {
+    const st = await vReceiver.getStats();
+    let r = null;
+    st.forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') r = x; });
+    if (!r) return null;
+    const cur = { t: performance.now(), frames: r.framesDecoded || 0, lost: r.packetsLost || 0, recv: r.packetsReceived || 0, bytes: r.bytesReceived || 0 };
+    const p = vPrev; vPrev = cur;
+    if (!p) return null;
+    const sec = (cur.t - p.t) / 1000, dl = cur.lost - p.lost, dr = cur.recv - p.recv;
+    return { vfps: (cur.frames - p.frames) / sec, loss: dl + dr > 0 ? (dl / (dl + dr)) * 100 : 0, kbps: ((cur.bytes - p.bytes) * 8) / 1000 / sec };
+  } catch { return null; }
+}
+setInterval(async () => {
   if (transport === 'none') return;
   send({ t: 'ping', n: performance.now() });
+  if (videoMode) {
+    const v = await videoStats();
+    if (v) {
+      send({ t: 'vstats', vfps: v.vfps, loss: v.loss, kbps: v.kbps });   // 원격 PC 가 비트레이트 자동 조절
+      const rate = v.kbps > 1000 ? (v.kbps / 1000).toFixed(1) + ' Mbps' : Math.round(v.kbps) + ' kbps';
+      $('#chipStats').textContent = `${Math.round(v.vfps)} fps · ${Math.round(rtt)} ms · ${rate} · ${videoLabel}${v.loss > 0.5 ? ' · 손실 ' + v.loss.toFixed(1) + '%' : ''}`;
+      $('#chipStats').title = `하드웨어 영상 ${videoLabel} · 화면 ${screenInfo.w}×${screenInfo.h}`;
+    }
+    frames = 0; bytes = 0;
+    return;
+  }
+  vPrev = null;
   const kbps = Math.round((bytes * 8) / 1000 / 2);
   const rate = kbps > 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' kbps';
   $('#chipStats').textContent = `${Math.round(frames / 2)} fps · ${Math.round(rtt)} ms · ${rate}${qAuto && qLevelName ? ' · 자동: ' + qLevelName : ''}`;

@@ -138,6 +138,20 @@ func main() {
 
 	go a.hub.Run(ctx)
 	go a.updateLoop()
+	// 하드웨어 영상 압축 준비: 압축 도구 확인 → 이 PC 에서 되는 규격 시험
+	go func() {
+		time.Sleep(3 * time.Second)
+		ensureFFmpeg()
+		probeEncoders()
+		for { // 확인을 못 끝냈으면(로그인 전 등) 10분마다 다시
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Minute):
+			}
+			probeEncoders()
+		}
+	}()
 
 	if machineMode {
 		// 서비스가 띄운 작업 프로세스: 트레이 없이 계속 실행, 서비스가 사라지면 종료

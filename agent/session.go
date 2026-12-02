@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
 	"github.com/pion/webrtc/v4"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -39,7 +40,11 @@ type ctlMsg struct {
 	Text     string                     `json:"text,omitempty"`
 	N        float64                    `json:"n,omitempty"`
 	Force    bool                       `json:"force,omitempty"`
-	Ice      []webrtc.ICEServer         `json:"ice,omitempty"` // 브라우저가 받아 온 STUN/TURN 서버
+	Ice      []webrtc.ICEServer         `json:"ice,omitempty"`     // 브라우저가 받아 온 STUN/TURN 서버
+	VCodecs  []string                   `json:"vcodecs,omitempty"` // 브라우저가 재생할 수 있는 영상 규격
+	Loss     float64                    `json:"loss,omitempty"`
+	VFps     float64                    `json:"vfps,omitempty"`
+	Kbps     float64                    `json:"kbps,omitempty"`
 }
 
 type Session struct {
@@ -54,6 +59,8 @@ type Session struct {
 	ctl    *webrtc.DataChannel
 	fileDC *webrtc.DataChannel
 	xfer   *fileXfer
+	vtrack *webrtc.TrackLocalStaticSample // 하드웨어 압축 영상 (없으면 기존 방식)
+	vcand  encCandidate
 	pendC  []webrtc.ICECandidateInit
 	authed atomic.Bool
 	p2p    atomic.Bool
@@ -186,7 +193,11 @@ func (s *Session) HandleMessage(data []byte) {
 	}
 	switch m.T {
 	case "offer":
-		s.handleOffer(m.SDP, m.Ice)
+		s.handleOffer(m.SDP, m.Ice, m.VCodecs)
+	case "vstats":
+		if s.streamer != nil {
+			s.streamer.VStats(m.VFps, m.Loss, m.Kbps)
+		}
 	case "ice":
 		s.handleICE(m.Cand)
 	case "relay":
@@ -304,18 +315,27 @@ func (s *Session) handleAuth(pw string) {
 	notifySessionsChanged()
 }
 
-// mDNS 후보 수집 끔 (불필요한 지연·로그 방지)
+// 영상 규격(H.264/H.265/AV1) 등록 + 손실 재전송(NACK)·전송 보고(RTCP) 기능
+// mDNS 후보 수집은 끔 (불필요한 지연·로그 방지)
 var rtcAPI = func() *webrtc.API {
 	se := webrtc.SettingEngine{}
 	se.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
-	return webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		log.Printf("codecs: %v", err)
+	}
+	reg := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(m, reg); err != nil {
+		log.Printf("interceptors: %v", err)
+	}
+	return webrtc.NewAPI(webrtc.WithSettingEngine(se), webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg))
 }()
 
 var iceServers = []webrtc.ICEServer{
 	{URLs: []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
 }
 
-func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICEServer) {
+func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICEServer, vcodecs []string) {
 	if sdp == nil {
 		return
 	}
@@ -393,6 +413,36 @@ func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICESe
 	if err := pc.SetRemoteDescription(*sdp); err != nil {
 		log.Printf("setRemote: %v", err)
 		return
+	}
+	// 하드웨어 영상: 브라우저가 영상 받기를 요청했고, 이 PC 에서 되는 규격이 있으면 영상 트랙 추가
+	go probeEncoders() // 아직 확인 전이면 다음 접속을 위해 확인 시작
+	if len(vcodecs) > 0 {
+		if c, ok := pickEncoder(vcodecs); ok {
+			mime := map[string]string{"AV1": webrtc.MimeTypeAV1, "H265": webrtc.MimeTypeH265, "H264": webrtc.MimeTypeH264}[c.Codec]
+			capab := webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}
+			if c.Codec == "H264" {
+				capab.SDPFmtpLine = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+			}
+			track, err := webrtc.NewTrackLocalStaticSample(capab, "screen", "sid")
+			if err == nil {
+				if sender, err := pc.AddTrack(track); err == nil {
+					go func() { // 받는 쪽 보고(RTCP)를 읽어 줘야 재전송 등이 동작
+						buf := make([]byte, 1500)
+						for {
+							if _, _, err := sender.Read(buf); err != nil {
+								return
+							}
+						}
+					}()
+					s.mu.Lock()
+					s.vtrack, s.vcand = track, c
+					s.mu.Unlock()
+					log.Printf("session %s: 영상 %s", s.sid, c.Label())
+				} else {
+					log.Printf("addTrack: %v", err)
+				}
+			}
+		}
 	}
 	ans, err := pc.CreateAnswer(nil)
 	if err != nil {
