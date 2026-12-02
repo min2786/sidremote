@@ -6,7 +6,7 @@ const agentId = new URLSearchParams(location.search).get('id');
 const canvas = $('#screen');
 const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
 const vid = $('#vscreen');           // 하드웨어 영상(H.264/H.265/AV1)
-let videoMode = false, videoLabel = '';
+let videoMode = false, videoLabel = '', gotScreen = false;
 const disp = () => (videoMode ? vid : canvas); // 지금 보이는 화면 요소
 const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
@@ -59,6 +59,7 @@ function send(o) {
 function setTransport(t) {
   transport = t;
   updateChip();
+  updateCodecChip();
 }
 function updateChip() {
   const t = transport, short = document.body.classList.contains('fs');
@@ -68,6 +69,23 @@ function updateChip() {
   c.textContent = t === 'p2p' ? p2pLabel : t === 'relay' ? (short ? '● 중계' : '● 서버 중계') : '연결 중';
   c.title = t === 'p2p' ? (viaTurn ? '방화벽 때문에 Cloudflare TURN 을 거치지만 UDP 라 빠릅니다' : '두 컴퓨터가 직접 연결되어 가장 빠릅니다')
     : t === 'relay' ? '네트워크 환경 때문에 서버를 거쳐 전송 중입니다' : '';
+}
+
+function updateCodecChip() {
+  const c = $('#chipCodec');
+  if (!gotScreen) { c.hidden = true; return; }
+  c.hidden = false;
+  if (videoMode) {
+    c.className = 'chip codec';
+    c.textContent = videoLabel;
+    c.title = '하드웨어 영상 압축으로 전송 중';
+  } else {
+    c.className = 'chip codec tile';
+    c.textContent = 'JPEG 타일';
+    c.title = transport === 'relay' ? '서버 중계 연결에서는 하드웨어 영상을 쓰지 않습니다 (P2P/TURN 에서만 사용)'
+      : screenInfo.mode === 'all' ? '"모두 보기"에서는 하드웨어 영상을 쓰지 않습니다 — "한 화면씩"으로 바꾸면 사용됩니다'
+      : '하드웨어 영상을 쓸 수 없는 상태입니다 (원격 PC 버전 1.3.0 미만, 잠금/관리자 화면, 또는 인코더 없음)';
+  }
 }
 
 function connect() {
@@ -286,9 +304,10 @@ function onVideo(buf) {
 }
 
 function applyScreen(info) {
-  screenInfo = info;
+  screenInfo = info; gotScreen = true;
   videoMode = !!info.video;
   videoLabel = info.video || '';
+  updateCodecChip();
   vid.hidden = !videoMode;
   canvas.hidden = videoMode;
   if (videoMode) { vid.width = info.w; vid.height = info.h; }

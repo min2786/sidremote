@@ -22,6 +22,7 @@
   #bar select { width: auto; padding: 6px 8px; font-size: 13px; background: #15171a; }
   #bar .grow { flex: 1; }
   .chip { font-size: 12px; color: var(--muted); background: #15171a; border: 1px solid var(--line); border-radius: 99px; padding: 4px 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .chip.codec { color: #0f1200; background: linear-gradient(90deg,#d8f34a,#b6e14b); border-color: transparent; font-weight: 600; } .chip.codec.tile { color: var(--muted); background: #15171a; border-color: var(--line); font-weight: 400; }
   .chip.p2p { color: #cfe98a; } .chip.relay { color: #f7cd7c; }
   /* 모니터 배치 선택 */
   #monMap { display: flex; align-items: center; gap: 2px; padding: 3px 6px; background: #15171a; border: 1px solid var(--line); border-radius: 10px; }
@@ -104,6 +105,7 @@
   <img class="sym" src="/symbol.png" alt="sid">
   <span class="title fs-hide" id="pcName">-</span>
   <span class="chip" id="chipMode">연결 중</span>
+  <span class="chip codec" id="chipCodec" hidden></span>
   <span class="chip hide-sm" id="chipStats">- fps</span>
   <span class="grow fs-hide"></span>
 
