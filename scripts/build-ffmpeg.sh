@@ -43,7 +43,7 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
   --disable-everything --disable-network --disable-postproc \
   --enable-avdevice --enable-avfilter --enable-swscale \
   --enable-d3d11va --enable-mediafoundation --enable-ffnvcodec --enable-nvenc --enable-amf \
-  --enable-indev=lavfi \
+  --enable-indev=lavfi --enable-decoder=wrapped_avframe,rawvideo \
   --enable-filter=ddagrab,hwdownload,hwmap,hwupload,format,scale,null,fps \
   --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,h264_mf,hevc_mf \
   --enable-muxer=h264,hevc,ivf,null,rawvideo \
