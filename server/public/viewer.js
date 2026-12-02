@@ -120,6 +120,7 @@ function onMessage(m) {
       pc && m.cand && pc.addIceCandidate(m.cand).catch(() => {});
       break;
     case 'error':
+      if (m.code === 'update-required') { closedByUser = true; clearInterval(waitTimer); fail(m.error, false); break; }
       if (reconnecting || waitTimer) { waitForAgent(); break; }
       fail(m.error, false);
       break;

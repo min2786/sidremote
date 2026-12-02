@@ -131,9 +131,12 @@ function render() {
 function card(a) {
   let badge = a.online ? `<span class="badge on">온라인</span>` : `<span class="badge">오프라인 · ${ago(a.lastSeen)}</span>`;
   if (!a.approved) badge = `<span class="badge wait">승인 대기</span>`;
+  else if (a.updateRequired) badge = `<span class="badge req" title="${esc(a.minVersion)} 이상이 필요합니다">업데이트 필요</span>`;
   else if (a.online && a.viewers) badge = `<span class="badge busy">접속 중 ${a.viewers}</span>`;
   const main = !a.approved
     ? `<button class="primary grow" data-act="approve" data-id="${a.id}">승인</button>`
+    : a.updateRequired
+    ? `<button class="grow" disabled title="프로그램이 오래되어 접속할 수 없습니다. 먼저 업데이트하세요.">원격 접속 불가 · 업데이트 필요</button>`
     : `<button class="primary grow" data-act="connect" data-id="${a.id}" ${a.online ? '' : 'disabled'}>원격 접속</button>`;
   const u = a.update;
   let updHtml = '';
@@ -145,8 +148,8 @@ function card(a) {
       <div class="ptext"><span>${esc(u.version || '')} ${PH[u.phase]}</span><span>${pct !== null ? pct + '%' : ''}</span></div></div>`;
   } else if (u && (u.phase === 'error' || u.phase === 'waiting') && a.online) {
     updHtml = `<div class="upd-msg ${u.phase}">${esc(u.message)}</div>`;
-  } else if (a.approved && a.online && latest && a.version && a.version !== 'dev' && verNewer(latest, a.version)) {
-    updHtml = `<button class="upd-btn" data-act="update" data-id="${a.id}" ${a.viewers ? 'disabled title="원격 제어 중에는 업데이트할 수 없습니다"' : ''}>⬆ ${esc(latest)} 로 업데이트</button>`;
+  } else if (a.approved && a.online && ((latest && a.version && a.version !== 'dev' && verNewer(latest, a.version)) || a.updateRequired)) {
+    updHtml = `<button class="upd-btn" data-act="update" data-id="${a.id}" ${a.viewers ? 'disabled title="원격 제어 중에는 업데이트할 수 없습니다"' : ''}>⬆ ${esc(latest || '최신 버전')} 로 업데이트</button>`;
   }
   return `<div class="pc ${a.online ? '' : 'offline'}">
     <div class="head"><div class="ico">${pcIcon}</div>

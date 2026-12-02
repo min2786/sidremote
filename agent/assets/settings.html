@@ -72,6 +72,12 @@
     </div>
   </section>
 
+  <section class="card" id="updReqCard" hidden style="border-color:#f3c5c6;background:#fff6f6">
+    <h2 style="color:#c62f35">업데이트가 필요합니다</h2>
+    <div class="sub" style="color:#8a3b3e">지금 버전으로는 원격 접속을 받을 수 없습니다. 아래 [업데이트]를 눌러 주세요.<span id="minVer"></span></div>
+    <div class="actions"><button class="primary" id="btnUpdReq">업데이트</button></div>
+  </section>
+
   <section class="card" id="fullCard" hidden>
     <h2>전체 기능 설치</h2>
     <div class="sub">지금은 <b>기본 모드</b>입니다. 잠금 화면·로그인 화면, UAC 확인 창, 관리자 권한으로 실행한 프로그램은 원격으로 보거나 조작할 수 없고, Ctrl+Alt+Del 도 보낼 수 없습니다.
@@ -115,7 +121,6 @@
       </div>
     </div>
     <label class="check" id="autostartRow"><input type="checkbox" id="autostart"> Windows 시작 시 자동 실행</label>
-    <label class="check"><input type="checkbox" id="autoUpdate"> 새 버전 자동 업데이트</label>
     <details>
       <summary>고급 설정</summary>
       <label for="server">중계 서버 주소</label>
@@ -127,7 +132,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="updCard">
     <h2>업데이트</h2>
     <div class="sub">현재 버전 <b id="ver">-</b><span id="newBadge" class="newb" hidden></span></div>
     <div class="prog" id="prog" hidden>
@@ -135,6 +140,7 @@
       <div class="ptext"><span id="pphase"></span><span id="pnum"></span></div>
     </div>
     <div class="sub" id="updMsg" style="margin-top:8px"></div>
+    <div class="sub" style="margin-top:6px">새 버전이 나오면 알려 드립니다. 설치는 원하실 때 직접 누르면 됩니다.</div>
     <div class="actions"><button id="btnUpd">지금 업데이트 확인</button></div>
   </section>
   <footer>© SID · 이 창을 닫아도 프로그램은 작업 표시줄 트레이에서 계속 실행됩니다.</footer>
@@ -193,6 +199,13 @@ async function refresh() {
   showUpdate(s.update || {}, s.version);
   $('newBadge').hidden = !s.latest || !!PH[lastPhase];
   $('newBadge').textContent = s.latest ? '새 버전 ' + s.latest : '';
+  // 새 버전이 있으면 버튼을 '설치'로
+  if (!PH[lastPhase]) {
+    $('btnUpd').textContent = s.latest ? s.latest + ' 로 업데이트' : '지금 업데이트 확인';
+    $('btnUpd').className = s.latest ? 'primary' : '';
+  }
+  $('updReqCard').hidden = !s.updateRequired;
+  $('minVer').textContent = s.minVersion ? ` (필요한 버전: ${s.minVersion} 이상)` : '';
   const dot = $('dot');
   if (!s.connected) { dot.className = 'dot off'; $('stTitle').textContent = '서버에 연결되지 않음'; $('stSub').textContent = s.lastError || '연결을 다시 시도하는 중입니다...'; }
   else if (!s.approved) { dot.className = 'dot wait'; $('stTitle').textContent = '관리자 승인 대기 중'; $('stSub').textContent = '관리 웹페이지에서 이 컴퓨터(ID ' + s.agentId + ')를 승인해 주세요.'; }
@@ -211,7 +224,7 @@ async function refresh() {
   if (!loaded) {
     loaded = true;
     $('name').value = s.name; $('server').value = s.serverUrl; $('quality').value = s.quality;
-    $('fps').value = String(s.maxFps); $('autostart').checked = s.autostart; $('autoUpdate').checked = s.autoUpdate;
+    $('fps').value = String(s.maxFps); $('autostart').checked = s.autostart;
     if (!s.hasPassword) $('pw').focus();
   }
 }
@@ -223,7 +236,7 @@ $('btnSave').onclick = async () => {
   const r = await api('/api/save', {
     name: $('name').value, password: $('pw').value, serverUrl: $('server').value,
     quality: $('quality').value, maxFps: Number($('fps').value),
-    autostart: $('autostart').checked, autoUpdate: $('autoUpdate').checked
+    autostart: $('autostart').checked
   });
   if (r.ok) { m.className = 'msg ok'; m.textContent = '저장했습니다.'; $('pw').value = $('pw2').value = ''; refresh(); }
   else { m.className = 'msg err'; m.textContent = r.error; }
@@ -234,6 +247,7 @@ $('btnFull').onclick = async () => {
   if (!r.ok) { $('fullMsg').className = 'msg err'; $('fullMsg').textContent = r.error; }
 };
 $('btnDisc').onclick = async () => { await api('/api/disconnect', {}); refresh(); };
+$('btnUpdReq').onclick = () => $('btnUpd').click();
 $('btnUpd').onclick = async () => {
   showUpdate({ phase: 'checking' });
   await api('/api/update', {});

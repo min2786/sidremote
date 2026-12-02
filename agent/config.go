@@ -10,6 +10,9 @@ import (
 	"sync"
 )
 
+// 서버와 주고받는 방식의 버전. 서버가 요구하는 값보다 낮으면 "업데이트 필요"로 표시됨
+const ProtoVersion = 2
+
 // 빌드 시 -ldflags 로 덮어씀
 var (
 	Version       = "dev"
@@ -18,15 +21,16 @@ var (
 )
 
 type Config struct {
-	ServerURL    string `json:"serverUrl"`
-	AgentID      string `json:"agentId"`
-	AgentSecret  string `json:"agentSecret"`
-	Name         string `json:"name"`
-	PasswordHash string `json:"passwordHash"`
-	Quality      string `json:"quality"` // speed | balanced | quality
-	MaxFPS       int    `json:"maxFps"`
-	AutoUpdate   bool   `json:"autoUpdate"`
-	SettingsKey  string `json:"settingsKey,omitempty"`
+	ServerURL       string `json:"serverUrl"`
+	AgentID         string `json:"agentId"`
+	AgentSecret     string `json:"agentSecret"`
+	Name            string `json:"name"`
+	PasswordHash    string `json:"passwordHash"`
+	Quality         string `json:"quality"` // speed | balanced | quality
+	MaxFPS          int    `json:"maxFps"`
+	AutoUpdate      bool   `json:"autoUpdate"` // 더 이상 쓰지 않음 (v1.1.0부터 자동 설치 안 함)
+	NotifiedVersion string `json:"notifiedVersion,omitempty"`
+	SettingsKey     string `json:"settingsKey,omitempty"`
 }
 
 var (
@@ -92,7 +96,6 @@ func loadConfig() {
 	if err == nil {
 		json.Unmarshal(b, &cfg)
 	} else {
-		cfg.AutoUpdate = true
 	}
 	changed := err != nil
 	if cfg.ServerURL == "" {

@@ -32,7 +32,10 @@ func runTray(a *App) {
 
 		badge := false
 		refresh := func() {
-			if v := a.UpdateAvailable(); v != "" {
+			if v := a.UpdateAvailable(); v != "" || a.hub.updateRequired.Load() {
+				if v == "" {
+					v = "최신"
+				}
 				if !badge {
 					systray.SetIcon(iconUpdateICO)
 					badge = true
@@ -53,6 +56,9 @@ func runTray(a *App) {
 				} else {
 					status = "관리자 승인 대기 중"
 				}
+			}
+			if a.hub.updateRequired.Load() {
+				status = "업데이트 필요 (원격 접속 불가)"
 			}
 			if n > 0 {
 				status = fmt.Sprintf("원격 제어 중 (%d명)", n)

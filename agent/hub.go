@@ -21,9 +21,11 @@ type Hub struct {
 	wmu      sync.Mutex
 	sessions map[string]*Session
 
-	connected atomic.Bool
-	approved  atomic.Bool
-	lastErr   atomic.Value // string
+	connected      atomic.Bool
+	approved       atomic.Bool
+	updateRequired atomic.Bool  // 서버가 이 버전으로는 원격 접속을 받지 않음
+	minVersion     atomic.Value // string
+	lastErr        atomic.Value // string
 
 	reconnect chan struct{}
 
@@ -33,8 +35,11 @@ type Hub struct {
 func newHub() *Hub {
 	h := &Hub{sessions: map[string]*Session{}, reconnect: make(chan struct{}, 1)}
 	h.lastErr.Store("")
+	h.minVersion.Store("")
 	return h
 }
+
+func (h *Hub) MinVersion() string { v, _ := h.minVersion.Load().(string); return v }
 
 func (h *Hub) Reconnect() {
 	h.mu.Lock()
@@ -60,6 +65,7 @@ func agentURL(c Config) string {
 	q.Set("version", Version)
 	q.Set("os", runtime.GOOS)
 	q.Set("mode", runMode())
+	q.Set("proto", itoa(ProtoVersion))
 	return base + "/ws/agent?" + q.Encode()
 }
 
@@ -157,6 +163,8 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 			User     string `json:"user"`
 			Approved bool   `json:"approved"`
 			Name     string `json:"name"`
+			UpdReq   bool   `json:"updateRequired"`
+			MinVer   string `json:"minVersion"`
 		}
 		if json.Unmarshal(data, &m) != nil {
 			continue
@@ -164,6 +172,13 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 		switch m.T {
 		case "status":
 			h.approved.Store(m.Approved)
+			was := h.updateRequired.Swap(m.UpdReq)
+			h.minVersion.Store(m.MinVer)
+			if m.UpdReq && !was {
+				log.Printf("server requires update (min %s)", m.MinVer)
+				overlayNotify("SID Remote 업데이트가 필요합니다 · 지금 버전으로는 원격 접속이 안 됩니다", 15)
+				notifySessionsChanged()
+			}
 		case "do-update":
 			if h.onUpdateRequest != nil {
 				h.onUpdateRequest()

@@ -77,7 +77,8 @@ func (a *App) startSettingsServer() (string, error) {
 			"version": Version, "agentId": c.AgentID, "name": c.Name, "serverUrl": c.ServerURL,
 			"connected": a.hub.connected.Load(), "approved": a.hub.approved.Load(), "lastError": lastErr,
 			"hasPassword": c.PasswordHash != "", "quality": c.Quality, "maxFps": c.MaxFPS,
-			"autoUpdate": c.AutoUpdate, "autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(), "mode": runMode(),
+			"autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(), "mode": runMode(),
+			"updateRequired": a.hub.updateRequired.Load(), "minVersion": a.hub.MinVersion(),
 		})
 	})
 	post := func(path string, fn func(w http.ResponseWriter, body map[string]any)) {
@@ -132,9 +133,6 @@ func (a *App) startSettingsServer() (string, error) {
 			}
 			if f, ok := b["maxFps"].(float64); ok && f >= 5 && f <= 60 {
 				c.MaxFPS = int(f)
-			}
-			if v, ok := b["autoUpdate"].(bool); ok {
-				c.AutoUpdate = v
 			}
 		})
 		if err != nil {

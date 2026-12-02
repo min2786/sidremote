@@ -113,3 +113,5 @@ func runTrayClient(openSettings bool)               {}
 func ipcCall(path string) error                     { return errors.New("서비스 모드가 아닙니다") }
 func watchService(ctx context.Context, quit func()) {}
 func installFull() error                            { return errors.New("윈도우 전용") }
+
+func overlayNotify(text string, seconds int) { log.Printf("notice: %s", text) }

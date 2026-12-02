@@ -17,6 +17,11 @@ export default {
 };
 
 const TOKEN_TTL = 12 * 60 * 60 * 1000; // 12시간
+
+// 서버가 받아 주는 가장 오래된 원격 컴퓨터 프로그램 (주고받는 방식이 바뀌면 올림)
+// 이보다 오래된 PC 는 목록에 '업데이트 필요'로 표시되고 원격 접속이 막히며, 업데이트 버튼만 동작
+const MIN_AGENT_PROTO = 1;
+const MIN_AGENT_VERSION = 'v1.0.0';
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -324,6 +329,8 @@ export class Hub extends DurableObject {
       online: !!ws,
       viewers: this.viewerSockets(a.id).length,
       mode: a.mode || 'user',
+      updateRequired: (a.proto || 1) < MIN_AGENT_PROTO,
+      minVersion: MIN_AGENT_VERSION,
       // 최근 10분 안의 업데이트 진행 상태
       update: upd && Date.now() - upd.at < 10 * 60 * 1000 ? upd : null,
     };
@@ -343,7 +350,7 @@ export class Hub extends DurableObject {
     if (body.approved === true) await this.audit({ user: this.reqUser, action: 'agent-approve', agent: id, ip: this.reqIp });
     if (typeof body.name === 'string') await this.audit({ user: this.reqUser, action: 'agent-rename', agent: id, detail: a.name, ip: this.reqIp });
     const ws = this.agentSocket(id);
-    if (ws) ws.send(JSON.stringify({ t: 'status', approved: a.approved }));
+    if (ws) ws.send(JSON.stringify({ t: 'status', approved: a.approved, updateRequired: (a.proto || 1) < MIN_AGENT_PROTO, minVersion: MIN_AGENT_VERSION }));
     return json({ ok: true });
   }
 
@@ -385,6 +392,7 @@ export class Hub extends DurableObject {
       a = agents[id] = { id, secretHash, approved: false, created: Date.now() };
     }
     a.mode = (url.searchParams.get('mode') || 'user').slice(0, 10);
+    a.proto = parseInt(url.searchParams.get('proto')) || 1; // v1.0.x 는 값이 없음 → 1
     if (!a.customName) a.name = (url.searchParams.get('name') || id).slice(0, 40);
     a.version = (url.searchParams.get('version') || '').slice(0, 20);
     a.os = (url.searchParams.get('os') || '').slice(0, 20);
@@ -399,7 +407,7 @@ export class Hub extends DurableObject {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ['agent:' + id]);
     pair[1].serializeAttachment({ kind: 'agent', id });
-    pair[1].send(JSON.stringify({ t: 'status', approved: a.approved }));
+    pair[1].send(JSON.stringify({ t: 'status', approved: a.approved, updateRequired: a.proto < MIN_AGENT_PROTO, minVersion: MIN_AGENT_VERSION }));
     // 연결 중인 뷰어가 있었다면 다시 연결 알림
     for (const v of this.viewerSockets(id)) {
       const att = v.deserializeAttachment();
@@ -427,6 +435,8 @@ export class Hub extends DurableObject {
     if (!a) ws.send(JSON.stringify({ t: 'error', error: '등록되지 않은 컴퓨터입니다.' }));
     else if (!a.approved) ws.send(JSON.stringify({ t: 'error', error: '아직 승인되지 않은 컴퓨터입니다. 관리 화면에서 승인해 주세요.' }));
     else if (!agentWs) ws.send(JSON.stringify({ t: 'error', error: '컴퓨터가 꺼져 있거나 오프라인입니다.' }));
+    else if ((a.proto || 1) < MIN_AGENT_PROTO)
+      ws.send(JSON.stringify({ t: 'error', code: 'update-required', error: `이 컴퓨터의 SID Remote(${a.version || '이전 버전'})가 오래되어 접속할 수 없습니다. 관리 페이지 목록에서 [업데이트]를 누르거나, 그 컴퓨터의 트레이 아이콘에서 업데이트해 주세요. (${MIN_AGENT_VERSION} 이상 필요)` }));
     else {
       ws.send(JSON.stringify({ t: 'ready', sid, name: a.name }));
       agentWs.send(JSON.stringify({ t: 'open', sid, user }));

@@ -178,8 +178,10 @@ func (a *App) CheckUpdate(source string) string {
 		a.setUpd(UpdateState{Phase: "latest", Version: Version, Message: "최신 버전입니다 (" + Version + ")"})
 		return "최신 버전입니다"
 	}
-	if source == updAuto && !getConfig().AutoUpdate {
+	if source == updAuto {
+		// 자동으로 설치하지 않음 → 알리기만 (설치는 사용자·관리자가 선택)
 		a.setUpd(UpdateState{Phase: "available", Version: ver, Message: "새 버전 " + ver + " 이 있습니다"})
+		a.notifyNewVersion(ver)
 		return "새 버전이 있습니다"
 	}
 	if source != updLocal && a.hub.ActiveCount() > 0 {
@@ -245,6 +247,15 @@ func (a *App) CheckUpdate(source string) string {
 	return ver + " 설치 완료"
 }
 
+// 새 버전을 화면에 한 번 알림 (버전마다 한 번)
+func (a *App) notifyNewVersion(ver string) {
+	if getConfig().NotifiedVersion == ver {
+		return
+	}
+	updateConfig(func(c *Config) { c.NotifiedVersion = ver })
+	overlayNotify("SID Remote 새 버전 "+ver+" 이 있습니다 · 트레이 아이콘에서 설치", 12)
+}
+
 func cleanupOldExe() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -261,14 +272,8 @@ func cleanupOldExe() {
 func (a *App) updateLoop() {
 	time.Sleep(20 * time.Second)
 	for {
-		a.CheckUpdate(updAuto) // 자동 업데이트가 꺼져 있으면 확인만 (트레이에 빨간 점)
+		a.CheckUpdate(updAuto) // 새 버전 확인만 (트레이 빨간 점 + 한 번 알림)
 		wait := 3 * time.Hour
-		if !getConfig().AutoUpdate {
-			wait = 6 * time.Hour
-		}
-		if a.UpdateState().Phase == "waiting" {
-			wait = 10 * time.Minute // 원격 제어가 끝났는지 자주 확인
-		}
 		select {
 		case <-time.After(wait):
 		case <-a.ctx.Done():

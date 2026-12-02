@@ -67,9 +67,11 @@ const (
 	htTransparent = ^uintptr(0) // -1
 
 	// 색상 (COLORREF = 0x00BBGGRR) — 로고 연두색
-	colBorder = 0x003FC68C // #8CC63F
-	colBadge  = 0x002ED2A8 // #A8D22E
-	colText   = 0x00072A1F // #1F2A07
+	colBorder     = 0x003FC68C // #8CC63F
+	colBadge      = 0x002ED2A8 // #A8D22E
+	colText       = 0x00072A1F // #1F2A07
+	colNotice     = 0x00312D2B // #2B2D31 (알림 바탕)
+	colNoticeText = 0x002ED2A8
 
 	badgeText = "원격 접속 중"
 )
@@ -109,21 +111,40 @@ type paintStruct struct {
 }
 
 type overlayState struct {
-	once    sync.Once
-	ctl     uintptr // 제어용 메시지 창
-	windows []uintptr
-	badge   uintptr
-	font    uintptr
-	visible bool
-	want    bool
-	mu      sync.Mutex
+	once       sync.Once
+	notice     uintptr
+	noticeText string
+	ctl        uintptr // 제어용 메시지 창
+	windows    []uintptr
+	badge      uintptr
+	font       uintptr
+	visible    bool
+	want       bool
+	mu         sync.Mutex
 }
 
 var ov overlayState
 
 const (
-	msgOverlaySet = wmApp + 1
+	msgOverlaySet    = wmApp + 1
+	msgOverlayNotice = wmApp + 2
 )
+
+// overlayNotify: 시계 위에 잠깐 알림 표시 (seconds 초 후 사라짐, 클릭 통과)
+func overlayNotify(text string, seconds int) {
+	ov.once.Do(func() {
+		ready := make(chan struct{})
+		go overlayThread(ready)
+		<-ready
+	})
+	ov.mu.Lock()
+	ov.noticeText = text
+	ctl := ov.ctl
+	ov.mu.Unlock()
+	if ctl != 0 {
+		pPostMessageW.Call(ctl, msgOverlayNotice, uintptr(seconds), 0)
+	}
+}
 
 // overlaySet: 원격 접속 표시 켜기/끄기 (어느 스레드에서 호출해도 됨)
 func overlaySet(on bool) {
@@ -151,13 +172,15 @@ func overlayThread(ready chan struct{}) {
 	hInst, _, _ := pGetModuleHandleW.Call(0)
 	brush, _, _ := pCreateSolidBrush.Call(colBorder)
 	badgeBrush, _, _ := pCreateSolidBrush.Call(colBadge)
+	noticeBrush, _, _ := pCreateSolidBrush.Call(colNotice)
 	cls, _ := windows.UTF16PtrFromString("SIDRemoteOverlay")
 	badgeCls, _ := windows.UTF16PtrFromString("SIDRemoteBadge")
+	noticeCls, _ := windows.UTF16PtrFromString("SIDRemoteNotice")
 	proc := syscall.NewCallback(overlayWndProc)
 	for _, c := range []struct {
 		name  *uint16
 		brush uintptr
-	}{{cls, brush}, {badgeCls, badgeBrush}} {
+	}{{cls, brush}, {badgeCls, badgeBrush}, {noticeCls, noticeBrush}} {
 		wc := wndClassEx{WndProc: proc, Instance: hInst, Background: c.brush, ClassName: c.name}
 		wc.Size = uint32(unsafe.Sizeof(wc))
 		pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
@@ -193,7 +216,19 @@ func overlayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			overlayDestroy()
 		}
 		return 0
+	case msgOverlayNotice:
+		noticeShow(int(wp))
+		pSetTimer.Call(hwnd, 2, uintptr(int(wp)*1000), 0)
+		return 0
 	case wmTimer:
+		if wp == 2 {
+			pKillTimer.Call(hwnd, 2)
+			if ov.notice != 0 {
+				pDestroyWindow.Call(ov.notice)
+				ov.notice = 0
+			}
+			return 0
+		}
 		// 다른 '항상 위' 창에 가려지지 않도록 주기적으로 맨 위로
 		if ov.visible {
 			for _, w := range ov.windows {
@@ -212,6 +247,21 @@ func overlayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return htTransparent
 		}
 	case wmPaint:
+		if hwnd == ov.notice {
+			var ps paintStruct
+			hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			pSelectObject.Call(hdc, ov.font)
+			pSetBkMode.Call(hdc, 1)
+			pSetTextColor.Call(hdc, colNoticeText)
+			ov.mu.Lock()
+			t, _ := windows.UTF16FromString(ov.noticeText)
+			ov.mu.Unlock()
+			var cr winRect
+			getClientRect(hwnd, &cr)
+			pDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&t[0])), uintptr(len(t)-1), uintptr(unsafe.Pointer(&cr)), 0x1|0x4|0x20)
+			pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return 0
+		}
 		if hwnd == ov.badge {
 			var ps paintStruct
 			hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
@@ -314,6 +364,45 @@ var (
 		return 1
 	})
 )
+
+var pKillTimer = user32.NewProc("KillTimer")
+
+// 시계 위 알림 창 (접속 중 표시가 있으면 그 위에)
+func noticeShow(seconds int) {
+	if ov.notice != 0 {
+		pDestroyWindow.Call(ov.notice)
+		ov.notice = 0
+	}
+	if ov.font == 0 {
+		face, _ := windows.UTF16PtrFromString("Malgun Gothic")
+		ov.font, _, _ = pCreateFontW.Call(uintptr(-int32(dpiScale(14))), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(face)))
+	}
+	// 주 모니터 작업 영역
+	var work winRect
+	pSystemParametersInfoW.Call(0x0030 /* SPI_GETWORKAREA */, 0, uintptr(unsafe.Pointer(&work)), 0)
+	ov.mu.Lock()
+	text := ov.noticeText
+	ov.mu.Unlock()
+	tw, th := measureText(text)
+	w := tw + dpiScale(32)
+	h := th + dpiScale(18)
+	margin := dpiScale(10)
+	x := int(work.Right) - w - margin
+	y := int(work.Bottom) - h - margin
+	if ov.badge != 0 {
+		y -= th + dpiScale(14) + dpiScale(8) // 접속 중 상자 위로
+	}
+	before := len(ov.windows)
+	ov.notice = makeOverlayWindow("SIDRemoteNotice", x, y, w, h)
+	ov.windows = ov.windows[:before] // 접속 표시 창 목록과는 따로 관리
+	if ov.notice != 0 {
+		rad := dpiScale(12)
+		rgn, _, _ := pCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), uintptr(rad), uintptr(rad))
+		pSetWindowRgn.Call(ov.notice, rgn, 1)
+	}
+}
+
+var pSystemParametersInfoW = user32.NewProc("SystemParametersInfoW")
 
 func measureText(s string) (int, int) {
 	hdc, _, _ := pGetDC.Call(0)

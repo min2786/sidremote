@@ -30,6 +30,7 @@ type clientState struct {
 	Connected bool   `json:"connected"`
 	Approved  bool   `json:"approved"`
 	Latest    string `json:"latest"`
+	UpdReq    bool   `json:"updateRequired"`
 	Sessions  []any  `json:"sessions"`
 }
 
@@ -134,12 +135,18 @@ func runTrayClient(openSettings bool) {
 					status = "관리자 승인 대기 중"
 				}
 			}
+			if st.UpdReq {
+				status = "업데이트 필요 (원격 접속 불가)"
+			}
 			if n := len(st.Sessions); n > 0 {
 				status = fmt.Sprintf("원격 제어 중 (%d명)", n)
 			}
 			mStatus.SetTitle(status)
 			systray.SetTooltip("SID Remote - " + status)
-			if st.Latest != "" && newerThan(st.Latest, st.Version) {
+			if (st.Latest != "" && newerThan(st.Latest, st.Version)) || st.UpdReq {
+				if st.Latest == "" {
+					st.Latest = "최신"
+				}
 				if !badge {
 					systray.SetIcon(iconUpdateICO)
 					badge = true

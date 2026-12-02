@@ -146,3 +146,5 @@ table.audit td.ip { color: var(--muted); font-size: 12.5px; }
 .act.manage { color: #c9b8ff; background: rgba(150,120,255,.12); }
 .audit .det { color: var(--muted); word-break: break-all; }
 .mode-user { font-size: 11.5px; color: #f7cd7c; background: rgba(245,177,61,.1); border: 1px solid rgba(245,177,61,.25); border-radius: 6px; padding: 1px 7px; margin-left: 6px; cursor: help; }
+.badge.req { color: #ff9a9d; background: rgba(255,93,98,.12); }
+.badge.req::before { background: var(--red); }
