@@ -199,8 +199,14 @@ async function startRTC() {
   try {
     // 서버에서 STUN/TURN 정보 받기 (TURN 이 있으면 방화벽 뒤에서도 UDP 중계)
     if (!iceCfg) {
-      try { iceCfg = await (await fetch('/api/ice', { headers: { Authorization: 'Bearer ' + token } })).json(); } catch {}
-      if (!iceCfg || !iceCfg.iceServers) iceCfg = { iceServers: ICE, turn: false };
+      let why = '';
+      try {
+        const r = await fetch('/api/ice', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+        iceCfg = await r.json();
+        if (!r.ok) why = '서버 오류 ' + r.status + (iceCfg && iceCfg.error ? ' · ' + iceCfg.error : '');
+      } catch (e) { why = '서버 요청 실패 · ' + (e && e.message || e); }
+      if (!iceCfg || !iceCfg.iceServers) iceCfg = { iceServers: ICE, turn: false, why };
+      else if (!iceCfg.turn && !iceCfg.why) iceCfg.why = '서버가 이전 버전 (잠시 후 Ctrl+F5)';
     }
     pc = new RTCPeerConnection({ iceServers: iceCfg.iceServers });
     dcVideo = pc.createDataChannel('video', { ordered: true });
