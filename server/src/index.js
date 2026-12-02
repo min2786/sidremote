@@ -8,6 +8,13 @@ import { DurableObject } from 'cloudflare:workers';
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // 설정 점검용 (값은 노출하지 않고 있는지 여부만)
+    if (url.pathname === '/api/health') {
+      const hub = env.HUB.get(env.HUB.idFromName('hub'));
+      let inHub = null;
+      try { inHub = await (await hub.fetch(new Request(new URL('/api/_health', url)))).json(); } catch (e) { inHub = String(e); }
+      return json({ worker: { turnKeyId: !!env.TURN_KEY_ID, turnToken: !!env.TURN_KEY_API_TOKEN }, hub: inHub });
+    }
     if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/')) {
       const hub = env.HUB.get(env.HUB.idFromName('hub'));
       return hub.fetch(request);
@@ -229,6 +236,7 @@ export class Hub extends DurableObject {
       if (p === '/ws/agent') return this.agentConnect(request, url);
       if (p === '/ws/viewer') return this.viewerConnect(request, url);
       if (p === '/api/login' && request.method === 'POST') return this.login(request);
+      if (p === '/api/_health') return json({ turnKeyId: !!this.env.TURN_KEY_ID, turnToken: !!this.env.TURN_KEY_API_TOKEN });
 
       const user = await this.authUser(request);
       if (!user) return json({ error: '로그인이 필요합니다.' }, 401);
