@@ -4,10 +4,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -68,8 +71,11 @@ func getClipboard() (string, error) { return fakeClip, nil }
 func autostartEnabled() bool          { return false }
 func setAutostart(on bool) error      { return nil }
 func acquireSingleInstance(bool) bool { return true }
-func releaseSingleInstance()          {}
-func openBrowser(url string)          { log.Printf("open: %s", url) }
+
+var instanceName string
+
+func releaseSingleInstance() {}
+func openBrowser(url string) { log.Printf("open: %s", url) }
 func startDetached(exe string, args ...string) error {
 	return exec.Command(exe, args...).Start()
 }
@@ -81,3 +87,29 @@ func runTray(a *App) {
 }
 
 func overlaySet(on bool) { log.Printf("overlay %v", on) }
+
+// ---- 윈도우 전용 기능의 대체 (개발용) ----
+type place struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+func userPlaces() []place {
+	h, _ := os.UserHomeDir()
+	return []place{{"홈", h}, {"임시", os.TempDir()}}
+}
+func listDrives() []string                          { return []string{"/"} }
+func defaultReceiveDir() string                     { return filepath.Join(os.TempDir(), "SID Remote 받은 파일") }
+func rebootSystem(force bool) error                 { log.Printf("reboot (force=%v)", force); return nil }
+func canSendSAS() bool                              { return false }
+func sendCtrlAltDel() error                         { return errors.New("지원되지 않습니다") }
+func protectFile(p string)                          {}
+func findLegacyConfig() []byte                      { return nil }
+func serviceInstalled() bool                        { return false }
+func installService() error                         { return errors.New("윈도우 전용") }
+func uninstallService() error                       { return errors.New("윈도우 전용") }
+func runService()                                   {}
+func runTrayClient(openSettings bool)               {}
+func ipcCall(path string) error                     { return errors.New("서비스 모드가 아닙니다") }
+func watchService(ctx context.Context, quit func()) {}
+func installFull() error                            { return errors.New("윈도우 전용") }

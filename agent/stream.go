@@ -35,6 +35,7 @@ const (
 	msgTile   = 1 // [1][x u16][y u16][w u16][h u16][jpeg...]
 	msgEnd    = 2 // [2][frameId u32][tiles u16]
 	msgScreen = 3 // [3][json]
+	msgBatch  = 4 // [4]{[len u32][msg]}... 중계 모드에서 한 화면 분량을 한 번에
 )
 
 type Streamer struct {
@@ -222,6 +223,12 @@ func (st *Streamer) Run() {
 		}
 		out := enc.Encode(pix, stride, tiles, q)
 		ok := true
+		relay := !st.s.p2p.Load()
+		var batch []byte
+		if relay {
+			batch = make([]byte, 1, 64<<10)
+			batch[0] = msgBatch
+		}
 		for i, t := range tiles {
 			if out[i] == nil {
 				continue
@@ -233,6 +240,11 @@ func (st *Streamer) Run() {
 			binary.LittleEndian.PutUint16(m[5:], uint16(t.W))
 			binary.LittleEndian.PutUint16(m[7:], uint16(t.H))
 			copy(m[9:], out[i])
+			if relay {
+				batch = binary.LittleEndian.AppendUint32(batch, uint32(len(m)))
+				batch = append(batch, m...)
+				continue
+			}
 			if err := st.s.sendVideo(m); err != nil {
 				ok = false
 				break
@@ -249,7 +261,17 @@ func (st *Streamer) Run() {
 		e[0] = msgEnd
 		binary.LittleEndian.PutUint32(e[1:], frameID)
 		binary.LittleEndian.PutUint16(e[5:], uint16(len(tiles)))
-		st.s.sendVideo(e)
+		if relay {
+			batch = binary.LittleEndian.AppendUint32(batch, uint32(len(e)))
+			batch = append(batch, e...)
+			if err := st.s.sendVideo(batch); err != nil {
+				st.full.Store(true)
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+		} else {
+			st.s.sendVideo(e)
+		}
 		st.inflight.Add(1)
 		lastSend = time.Now()
 		sleepRest(t0, interval)

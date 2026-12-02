@@ -7,7 +7,10 @@ const canvas = $('#screen');
 const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
 const ICE = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
-let ws, pc, dcVideo, dcCtl;
+let ws, pc, dcVideo, dcCtl, dcFile;
+let caps = [];           // 원격 컴퓨터가 지원하는 기능
+let savedPw = null;      // 자동 재연결용 (이 탭 메모리에만)
+let reconnecting = false;
 let transport = 'none'; // p2p | relay
 let authed = false;
 let closedByUser = false;
@@ -33,7 +36,7 @@ function askPassword(err) {
     <div class="err">${esc(err || '')}</div>
     <button class="primary">접속</button></form><button id="ovBack">취소</button>`);
   $('#pw').focus();
-  $('#pwf').onsubmit = (e) => { e.preventDefault(); wsSend({ t: 'auth', password: $('#pw').value }); busy('확인 중'); };
+  $('#pwf').onsubmit = (e) => { e.preventDefault(); savedPw = $('#pw').value; wsSend({ t: 'auth', password: savedPw }); busy('확인 중'); };
   $('#ovBack').onclick = () => { if (window.opener) window.close(); location.href = '/'; };
 }
 function toast(msg) {
@@ -70,14 +73,21 @@ function connect() {
   ws = new WebSocket(`${proto}://${location.host}/ws/viewer?token=${encodeURIComponent(token)}&agent=${encodeURIComponent(agentId)}`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') { if (transport === 'relay') onVideo(e.data); return; }
+    if (typeof e.data !== 'string') {
+      const t = new Uint8Array(e.data, 0, 1)[0];
+      if (t >= 20) onFileMsg(e.data);
+      else if (transport === 'relay') onVideo(e.data);
+      return;
+    }
     const m = JSON.parse(e.data);
     onMessage(m);
   };
+  const myWs = ws;
   ws.onclose = (e) => {
-    if (closedByUser) return;
-    if (e.code === 1006 && !authed) { fail('서버에 연결하지 못했습니다. 로그인이 만료되었을 수 있습니다.'); return; }
-    if (transport !== 'p2p') fail('원격 연결이 종료되었습니다.');
+    if (closedByUser || myWs !== ws) return;
+    if (e.code === 1006 && !authed && !reconnecting) { fail('서버에 연결하지 못했습니다. 로그인이 만료되었을 수 있습니다.'); return; }
+    // 네트워크가 끊긴 경우 자동으로 다시 연결
+    if (transport !== 'p2p' || reconnecting) autoReconnect('연결이 끊어져 다시 연결하는 중');
   };
 }
 
@@ -89,12 +99,17 @@ function onMessage(m) {
       break;
     case 'hello':
       if (authed) break;
+      caps = m.caps || [];
+      if (m.hasPassword && savedPw) { wsSend({ t: 'auth', password: savedPw }); busy('다시 연결하는 중'); break; }
       if (!m.hasPassword) fail('원격 컴퓨터에 접속 비밀번호가 설정되어 있지 않습니다. 해당 컴퓨터의 트레이 아이콘 → 설정에서 비밀번호를 먼저 지정하세요.', false);
       else askPassword();
       break;
     case 'auth':
-      if (!m.ok) { askPassword(m.error); break; }
+      if (!m.ok) { savedPw = null; askPassword(m.error); break; }
       authed = true;
+      reconnecting = false; reconnectTries = 0;
+      caps = m.caps || caps;
+      applyCaps();
       busy('화면을 불러오는 중');
       startRTC();
       break;
@@ -105,12 +120,17 @@ function onMessage(m) {
       pc && m.cand && pc.addIceCandidate(m.cand).catch(() => {});
       break;
     case 'error':
+      if (reconnecting || waitTimer) { waitForAgent(); break; }
       fail(m.error, false);
       break;
     case 'agent-offline':
-      if (transport !== 'p2p') fail('원격 컴퓨터가 오프라인이 되었습니다.');
+      if (transport !== 'p2p') waitForAgent('원격 컴퓨터가 오프라인이 되었습니다');
+      break;
+    case 'rebooting':
+      startRebootWait();
       break;
     case 'bye':
+      if (waitTimer || reconnecting) break;
       if (!closedByUser) { closedByUser = true; fail('원격 컴퓨터에서 연결을 종료했습니다.'); }
       break;
     case 'pong':
@@ -133,13 +153,17 @@ async function startRTC() {
     dcVideo = pc.createDataChannel('video', { ordered: true });
     dcVideo.binaryType = 'arraybuffer';
     dcCtl = pc.createDataChannel('ctl', { ordered: true });
+    dcFile = pc.createDataChannel('file', { ordered: true });
+    dcFile.binaryType = 'arraybuffer';
+    dcFile.bufferedAmountLowThreshold = 1 << 20;
+    dcFile.onmessage = (e) => onFileMsg(e.data);
     dcVideo.onmessage = (e) => { if (transport === 'p2p') onVideo(e.data); };
     dcVideo.onopen = () => { clearTimeout(relayTimer); setTransport('p2p'); afterConnected(); };
     dcCtl.onmessage = (e) => onMessage(JSON.parse(e.data));
     pc.onicecandidate = (e) => { if (e.candidate) wsSend({ t: 'ice', cand: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
       if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && transport === 'p2p') {
-        if (ws && ws.readyState === 1) useRelay(); else if (!closedByUser) fail('연결이 끊어졌습니다.');
+        if (ws && ws.readyState === 1) useRelay(); else if (!closedByUser) autoReconnect('연결이 끊어져 다시 연결하는 중');
       }
     };
     const offer = await pc.createOffer();
@@ -174,9 +198,19 @@ let chain = Promise.resolve();
 let frames = 0, bytes = 0, rtt = 0;
 
 function onVideo(buf) {
-  bytes += buf.byteLength;
   const dv = new DataView(buf);
   const type = dv.getUint8(0);
+  if (type === 4) {
+    // 중계 모드: 한 화면 분량이 메시지 하나로 묶여 옴
+    let o = 1;
+    while (o + 4 <= buf.byteLength) {
+      const len = dv.getUint32(o, true);
+      onVideo(buf.slice(o + 4, o + 4 + len));
+      o += 4 + len;
+    }
+    return;
+  }
+  bytes += buf.byteLength;
   if (type === 1) {
     const x = dv.getUint16(1, true), y = dv.getUint16(3, true);
     const blob = new Blob([new Uint8Array(buf, 9)], { type: 'image/jpeg' });
@@ -356,9 +390,10 @@ function flushMove() {
 canvas.addEventListener('pointermove', (e) => {
   if (!live()) return;
   lastMove = norm(e);
+  const gap = transport === 'relay' ? 33 : 8;
   const dt = performance.now() - lastMoveSent;
-  if (dt >= 8) flushMove();
-  else if (!moveTimer) moveTimer = setTimeout(flushMove, 8 - dt);
+  if (dt >= gap) flushMove();
+  else if (!moveTimer) moveTimer = setTimeout(flushMove, gap - dt);
 });
 canvas.addEventListener('pointerdown', (e) => {
   if (!live()) return;
@@ -442,3 +477,367 @@ if (isMobile()) {
 } else {
   connect();
 }
+
+// ---------- 자동 재연결 ----------
+let reconnectTries = 0, reconnectTimer = null;
+function teardown() {
+  const old = ws;
+  ws = null;
+  try { old && old.close(); } catch {}
+  try { pc && pc.close(); } catch {}
+  pc = dcVideo = dcCtl = dcFile = null;
+  authed = false;
+  setTransport('none');
+  pending = [];
+  failAllTransfers('연결이 끊어져 중단되었습니다');
+}
+function autoReconnect(msg) {
+  if (closedByUser) return;
+  if (!savedPw) { fail('원격 연결이 종료되었습니다.'); return; }
+  reconnecting = true;
+  teardown();
+  reconnectTries++;
+  if (reconnectTries > 8) { reconnecting = false; fail('다시 연결하지 못했습니다. 네트워크를 확인해 주세요.'); return; }
+  overlay(`<h2>${esc(msg)}</h2><div class="spinner"></div><p>${esc(pcName)} · ${reconnectTries}번째 시도</p><button id="ovStop">그만하기</button>`);
+  $('#ovStop').onclick = () => { closedByUser = true; clearTimeout(reconnectTimer); location.href = '/'; };
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connect2, Math.min(1000 * reconnectTries, 5000));
+}
+function connect2() {
+  if (closedByUser) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/viewer?token=${encodeURIComponent(token)}&agent=${encodeURIComponent(agentId)}`);
+  ws.binaryType = 'arraybuffer';
+  const myWs = ws;
+  ws.onmessage = (e) => {
+    if (typeof e.data !== 'string') {
+      const t = new Uint8Array(e.data, 0, 1)[0];
+      if (t >= 20) onFileMsg(e.data); else if (transport === 'relay') onVideo(e.data);
+      return;
+    }
+    onMessage(JSON.parse(e.data));
+  };
+  ws.onclose = () => { if (!closedByUser && myWs === ws && !authed && !waitTimer) autoReconnect('다시 연결하는 중'); };
+}
+
+// 원격 컴퓨터가 다시 켜질 때까지 기다렸다가 자동 연결
+let waitTimer = null, waitStart = 0, sawOffline = false;
+function waitForAgent(msg = '원격 컴퓨터를 기다리는 중', isReboot = false) {
+  if (closedByUser || waitTimer) return;
+  reconnecting = true;
+  teardown();
+  waitStart = Date.now(); sawOffline = isReboot ? false : true;
+  const tick = async () => {
+    const sec = Math.round((Date.now() - waitStart) / 1000);
+    const hint = sec > 150 ? (caps.includes('secure')
+      ? '<p class="err">시간이 오래 걸리고 있습니다. 컴퓨터가 업데이트 중이거나 꺼졌을 수 있습니다.</p>'
+      : '<p class="err">기본 모드에서는 Windows에 로그인해야 연결됩니다. 원격 컴퓨터가 로그인 화면에서 멈춰 있을 수 있습니다.</p>') : '';
+    overlay(`<h2>${esc(msg)}</h2><div class="spinner"></div><p>${esc(pcName)} · ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}<br>다시 켜지면 자동으로 연결합니다</p>${hint}<button id="ovStop">그만 기다리기</button>`);
+    $('#ovStop').onclick = () => { closedByUser = true; clearInterval(waitTimer); location.href = '/'; };
+    try {
+      const r = await fetch('/api/agents', { headers: { Authorization: 'Bearer ' + token } });
+      const list = await r.json();
+      const a = Array.isArray(list) ? list.find((x) => x.id === agentId) : null;
+      if (a && !a.online) sawOffline = true;
+      // 다시 시작은 한 번 꺼졌다가 켜져야 함 (1분 넘게 안 꺼지면 그냥 연결 시도)
+      if (a && a.online && (sawOffline || Date.now() - waitStart > 60000)) {
+        clearInterval(waitTimer); waitTimer = null;
+        reconnectTries = 0;
+        busy('다시 연결하는 중');
+        setTimeout(connect2, 1500);
+      }
+    } catch {}
+  };
+  tick();
+  waitTimer = setInterval(tick, 3000);
+}
+function startRebootWait() {
+  toast('원격 컴퓨터를 다시 시작합니다');
+  setTimeout(() => waitForAgent('원격 컴퓨터를 다시 시작하는 중', true), 1500);
+}
+
+
+// ---------- 기능 버튼 (원격 컴퓨터 버전에 따라) ----------
+function applyCaps() {
+  $('#btnFiles').hidden = !caps.includes('file');
+  $('#btnReboot').hidden = !caps.includes('reboot');
+  $('#btnCad').hidden = !caps.includes('cad');
+}
+applyCaps();
+
+$('#btnCad').onclick = () => send({ t: 'cad' });
+$('#btnReboot').onclick = () => { $('#rebootModal').hidden = false; $('#rbForce').checked = false; };
+$('#rbCancel').onclick = () => ($('#rebootModal').hidden = true);
+$('#rbOk').onclick = () => {
+  $('#rebootModal').hidden = true;
+  send({ t: 'reboot', force: $('#rbForce').checked });
+};
+
+// ---------- 파일 주고받기 ----------
+// 파일은 서버에 저장되지 않고 두 컴퓨터 사이에서 바로 전달됨
+const enc8 = new TextEncoder(), dec8 = new TextDecoder();
+let fileReq = 0, fileId = 0, curDir = '', sep = '\\';
+const transfers = new Map(); // id → {dir:'up'|'down', name, size, done, el, ...}
+
+function fileSend(buf) {
+  if (transport === 'p2p' && dcFile && dcFile.readyState === 'open') {
+    if (dcFile.bufferedAmount < (4 << 20)) { dcFile.send(buf); return Promise.resolve(); }
+    return new Promise((res) => { dcFile.onbufferedamountlow = () => { dcFile.onbufferedamountlow = null; dcFile.send(buf); res(); }; });
+  }
+  return new Promise((res, rej) => {
+    const go = () => {
+      if (!ws || ws.readyState !== 1) return rej(new Error('연결 끊김'));
+      if (ws.bufferedAmount > (4 << 20)) return setTimeout(go, 20);
+      ws.send(buf); res();
+    };
+    go();
+  });
+}
+function fileCtl(o) {
+  const j = enc8.encode(JSON.stringify(o));
+  const b = new Uint8Array(1 + j.length);
+  b[0] = 20; b.set(j, 1);
+  return fileSend(b);
+}
+const chunkSize = () => (transport === 'p2p' ? 60 << 10 : 512 << 10);
+
+function onFileMsg(buf) {
+  const u8 = new Uint8Array(buf);
+  if (u8[0] === 20) {
+    let m; try { m = JSON.parse(dec8.decode(u8.subarray(1))); } catch { return; }
+    handleFileCtl(m);
+  } else if (u8[0] === 22) {
+    const id = new DataView(buf).getUint32(1, true);
+    const t = transfers.get(id);
+    if (t) t.onChunk(u8.subarray(5));
+  }
+}
+
+function handleFileCtl(m) {
+  const t = transfers.get(m.id);
+  switch (m.t) {
+    case 'ls': if (m.req === fileReq) renderList(m); break;
+    case 'put-ready': t && t.ready && t.ready(m); break;
+    case 'put-ack': if (t) { t.acked = m.n; t.wake && t.wake(); } break;
+    case 'put-done': t && t.finish(true, m); break;
+    case 'put-err': case 'get-err': t && t.finish(false, m); break;
+    case 'get-start': t && t.start(m); break;
+    case 'get-end': t && t.end(m); break;
+  }
+}
+
+// 패널 열기/닫기
+$('#btnFiles').onclick = () => toggleFiles();
+$('#fpClose').onclick = () => toggleFiles(false);
+function toggleFiles(on = $('#filePanel').hidden) {
+  $('#filePanel').hidden = !on;
+  document.body.classList.toggle('fp-open', on);
+  $('#btnFiles').classList.toggle('on', on);
+  setTimeout(layout, 50);
+  if (on && !$('#fpList').dataset.loaded) ls('');
+}
+function ls(path) {
+  fileReq++;
+  $('#fpList').innerHTML = '<div class="fp-empty"><div class="spinner"></div></div>';
+  fileCtl({ t: 'ls', req: fileReq, path });
+}
+const fileIcon = (d) => d
+  ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+  : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+function fmtSize(n) {
+  if (n == null) return '';
+  if (n >= 1 << 30) return (n / (1 << 30)).toFixed(1) + ' GB';
+  if (n >= 1 << 20) return (n / (1 << 20)).toFixed(1) + ' MB';
+  if (n >= 1 << 10) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
+}
+function joinPath(dir, name) {
+  if (dir.includes('/') && !dir.includes('\\')) sep = '/'; else sep = '\\';
+  return dir.endsWith(sep) ? dir + name : dir + sep + name;
+}
+function renderList(m) {
+  $('#fpList').dataset.loaded = '1';
+  curDir = m.path || '';
+  $('#fpPath').textContent = !curDir ? '내 PC' : curDir.length > 38 ? '…' + curDir.slice(-37) : curDir;
+  $('#fpPath').title = curDir;
+  $('#fpUp').disabled = !curDir;
+  $('#fpUp').onclick = () => ls(m.parent || '');
+  $('#fpUpload').disabled = !curDir;
+  if (m.places) {
+    $('#fpPlaces').innerHTML = m.places.map((p) => `<button data-path="${esc(p.path)}">${esc(p.name)}</button>`).join('')
+      + (m.drives || []).map((d) => `<button data-path="${esc(d.n)}">${esc(d.n.replace(/\\$/, ''))}</button>`).join('');
+  }
+  if (m.error) { $('#fpList').innerHTML = `<div class="fp-empty err">${esc(m.error)}</div>`; return; }
+  if (!curDir) {
+    $('#fpList').innerHTML = `<div class="fp-empty">위에서 폴더를 고르세요.<br><br>파일을 원격 화면 위로 끌어다 놓으면<br><b>바탕 화면 › SID Remote 받은 파일</b>에 저장됩니다.</div>`;
+    return;
+  }
+  const rows = (m.entries || []).map((e) => `<div class="fp-row ${e.d ? 'dir' : ''}" data-name="${esc(e.n)}" data-dir="${e.d ? 1 : ''}" data-size="${e.s || 0}">
+      <span class="fi">${fileIcon(e.d)}</span><span class="fn" title="${esc(e.n)}">${esc(e.n)}</span>
+      <span class="fs">${e.d ? '' : fmtSize(e.s)}</span>
+      ${e.d ? '' : '<button class="fdl" title="내 컴퓨터로 받기">⬇</button>'}</div>`).join('');
+  $('#fpList').innerHTML = rows || '<div class="fp-empty">빈 폴더입니다</div>';
+  if (m.truncated) $('#fpList').insertAdjacentHTML('beforeend', '<div class="fp-empty">파일이 너무 많아 일부만 표시합니다</div>');
+}
+$('#fpPlaces').onclick = (e) => { const b = e.target.closest('[data-path]'); if (b) ls(b.dataset.path); };
+$('#fpList').onclick = (e) => {
+  const row = e.target.closest('.fp-row');
+  if (!row) return;
+  const path = joinPath(curDir, row.dataset.name);
+  if (row.dataset.dir) ls(path);
+  else if (e.target.closest('.fdl')) download(path, row.dataset.name, Number(row.dataset.size));
+};
+$('#fpList').ondblclick = (e) => {
+  const row = e.target.closest('.fp-row');
+  if (row && !row.dataset.dir) download(joinPath(curDir, row.dataset.name), row.dataset.name, Number(row.dataset.size));
+};
+$('#fpRefresh').onclick = () => ls(curDir);
+$('#fpUpload').onclick = () => $('#fpInput').click();
+$('#fpInput').onchange = (e) => { [...e.target.files].forEach((f) => upload(f, curDir)); e.target.value = ''; };
+
+// 진행 표시
+function addTransfer(t) {
+  const el = document.createElement('div');
+  el.className = 'tr';
+  el.innerHTML = `<div class="tr-top"><span class="tr-dir">${t.dir === 'up' ? '⬆' : '⬇'}</span><span class="tr-name" title="${esc(t.name)}">${esc(t.name)}</span>
+    <button class="tr-x" title="취소">✕</button></div><div class="pbar"><div class="pfill"></div></div><div class="tr-info">준비 중</div>`;
+  el.querySelector('.tr-x').onclick = () => { if (!t.done) { fileCtl({ t: 'cancel', id: t.id }); t.finish(false, { error: '취소했습니다' }); } else el.remove(); };
+  $('#fpTransfers').prepend(el);
+  $('#fpTransfers').hidden = false;
+  t.el = el;
+  t.t0 = performance.now();
+  transfers.set(t.id, t);
+  if ($('#filePanel').hidden) toggleFiles(true);
+}
+function progress(t, n) {
+  const pct = t.size ? Math.min(100, (n / t.size) * 100) : 0;
+  t.el.querySelector('.pfill').style.width = pct.toFixed(1) + '%';
+  const sec = (performance.now() - t.t0) / 1000;
+  const speed = sec > 0.3 ? fmtSize(n / sec) + '/s' : '';
+  t.el.querySelector('.tr-info').textContent = `${fmtSize(n)} / ${fmtSize(t.size)} · ${Math.round(pct)}%${speed ? ' · ' + speed : ''}`;
+}
+function finishUI(t, ok, text) {
+  t.done = true;
+  t.el.classList.add(ok ? 'ok' : 'bad');
+  t.el.querySelector('.tr-info').textContent = text;
+  t.el.querySelector('.tr-x').title = '목록에서 지우기';
+  if (ok) t.el.querySelector('.pfill').style.width = '100%';
+  transfers.delete(t.id);
+}
+function failAllTransfers(msg) {
+  for (const t of [...transfers.values()]) t.finish(false, { error: msg });
+}
+
+// 올리기: 내 컴퓨터 → 원격 컴퓨터
+const upQueue = [];
+let uploading = false;
+function upload(file, dir) {
+  upQueue.push({ file, dir });
+  if (!uploading) nextUpload();
+}
+async function nextUpload() {
+  const job = upQueue.shift();
+  if (!job) { uploading = false; return; }
+  uploading = true;
+  const { file, dir } = job;
+  const t = { id: ++fileId, dir: 'up', name: file.name, size: file.size, acked: 0 };
+  let finished;
+  const done = new Promise((r) => (finished = r));
+  t.finish = (ok, m) => {
+    if (t.done) return;
+    finishUI(t, ok, ok ? '보냄 → ' + (m.path || '') : (m.error || '실패'));
+    if (ok) { toast(`'${file.name}' 보냄`); if (dir && dir === curDir) ls(curDir); }
+    t.wake && t.wake();
+    finished();
+  };
+  addTransfer(t);
+  const readyP = new Promise((r) => (t.ready = r));
+  await fileCtl({ t: 'put', id: t.id, name: file.name, size: file.size, dir: dir || '' });
+  const rm = await Promise.race([readyP, done]);
+  if (!t.done) {
+    try {
+      const cs = chunkSize();
+      let off = 0;
+      while (off < file.size && !t.done) {
+        // 받는 쪽이 따라올 때까지 (최대 8MB 앞서 보냄)
+        while (off - t.acked > (8 << 20) && !t.done) await new Promise((r) => { t.wake = r; setTimeout(r, 2000); });
+        const data = new Uint8Array(await file.slice(off, off + cs).arrayBuffer());
+        const b = new Uint8Array(5 + data.length);
+        b[0] = 21; new DataView(b.buffer).setUint32(1, t.id, true); b.set(data, 5);
+        await fileSend(b);
+        off += data.length;
+        progress(t, off);
+      }
+      if (!t.done) {
+        await fileCtl({ t: 'put-end', id: t.id });
+        t.el.querySelector('.tr-info').textContent = '저장 중...';
+      }
+    } catch (err) { t.finish(false, { error: err.message }); }
+  }
+  await done;
+  nextUpload();
+}
+
+// 받기: 원격 컴퓨터 → 내 컴퓨터
+async function download(path, name, size) {
+  let writer = null;
+  // 크롬·엣지: 저장 위치를 먼저 고르고 바로 디스크에 씀 (큰 파일도 메모리 걱정 없음)
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: name });
+      writer = await h.createWritable();
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      writer = null;
+    }
+  } else if (size > 1.5 * (1 << 30)) {
+    toast('1.5GB 넘는 파일은 크롬이나 엣지에서 받아 주세요'); return;
+  }
+  const t = { id: ++fileId, dir: 'down', name, size, received: 0, lastAck: 0, parts: [] };
+  let chain = Promise.resolve();
+  t.start = (m) => { t.size = m.size; progress(t, 0); };
+  t.onChunk = (data) => {
+    const copy = data.slice();
+    t.received += copy.length;
+    if (writer) chain = chain.then(() => writer.write(copy)); else t.parts.push(copy);
+    if (t.received - t.lastAck >= (1 << 20)) { t.lastAck = t.received; fileCtl({ t: 'get-ack', id: t.id, n: t.received }); }
+    progress(t, t.received);
+  };
+  t.end = async () => {
+    await chain;
+    if (writer) await writer.close();
+    else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(t.parts));
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    t.parts = [];
+    finishUI(t, true, `받음 · ${fmtSize(t.received)}`);
+    toast(`'${name}' 받음`);
+  };
+  t.finish = (ok, m) => {
+    if (t.done) return;
+    if (writer) writer.abort().catch(() => {});
+    t.parts = [];
+    finishUI(t, ok, m.error || '실패');
+  };
+  addTransfer(t);
+  fileCtl({ t: 'get', id: t.id, path });
+}
+
+// 원격 화면 위로 끌어다 놓기
+const stageEl = $('#stage');
+let dragN = 0;
+stageEl.addEventListener('dragenter', (e) => { if (!caps.includes('file') || !live()) return; e.preventDefault(); dragN++; $('#dropHint').hidden = false; });
+stageEl.addEventListener('dragover', (e) => { if (caps.includes('file') && live()) e.preventDefault(); });
+stageEl.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; $('#dropHint').hidden = true; } });
+stageEl.addEventListener('drop', (e) => {
+  e.preventDefault(); dragN = 0; $('#dropHint').hidden = true;
+  if (!caps.includes('file') || !live()) return;
+  const files = [...(e.dataTransfer.files || [])];
+  // 파일 창에서 폴더를 열어 두었으면 그 폴더로, 아니면 바탕 화면 › SID Remote 받은 파일
+  const dir = !$('#filePanel').hidden && curDir ? curDir : '';
+  files.forEach((f) => upload(f, dir));
+});

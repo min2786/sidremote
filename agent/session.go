@@ -38,6 +38,7 @@ type ctlMsg struct {
 	Quality  string                     `json:"quality,omitempty"`
 	Text     string                     `json:"text,omitempty"`
 	N        float64                    `json:"n,omitempty"`
+	Force    bool                       `json:"force,omitempty"`
 }
 
 type Session struct {
@@ -50,6 +51,8 @@ type Session struct {
 	pc     *webrtc.PeerConnection
 	video  *webrtc.DataChannel
 	ctl    *webrtc.DataChannel
+	fileDC *webrtc.DataChannel
+	xfer   *fileXfer
 	pendC  []webrtc.ICECandidateInit
 	authed atomic.Bool
 	p2p    atomic.Bool
@@ -64,7 +67,23 @@ type Session struct {
 }
 
 func newSession(h *Hub, sid, user string) *Session {
-	return &Session{hub: h, sid: sid, user: user, started: time.Now(), closed: make(chan struct{}), input: newInputState()}
+	s := &Session{hub: h, sid: sid, user: user, started: time.Now(), closed: make(chan struct{}), input: newInputState()}
+	s.xfer = newFileXfer(s)
+	return s
+}
+
+// 이 버전이 지원하는 기능 (브라우저가 버튼 표시 여부를 정함)
+func agentCaps() []string {
+	c := []string{"file", "reboot", "batch"}
+	if canSendSAS() {
+		c = append(c, "cad", "secure")
+	}
+	return c
+}
+
+// 접속 기록(감사 로그)에 남길 일 → 서버가 접속한 관리자 이름과 함께 저장
+func (s *Session) audit(action, detail string) {
+	s.sendHub(map[string]any{"t": "audit", "action": action, "detail": detail})
 }
 
 func (s *Session) Transport() string {
@@ -121,6 +140,7 @@ func (s *Session) Close() {
 	s.closeOnce.Do(func() {
 		close(s.closed)
 		s.input.ReleaseAll()
+		s.xfer.Close()
 		s.mu.Lock()
 		if s.pc != nil {
 			s.pc.Close()
@@ -205,6 +225,19 @@ func (s *Session) HandleMessage(data []byte) {
 		if s.streamer != nil {
 			s.streamer.RequestFull()
 		}
+	case "reboot":
+		s.audit("reboot", map[bool]string{true: "강제 다시 시작", false: "다시 시작"}[m.Force])
+		if err := rebootSystem(m.Force); err != nil {
+			s.sendCtl(map[string]any{"t": "toast", "text": "다시 시작 실패: " + err.Error()})
+		} else {
+			s.sendCtl(map[string]any{"t": "rebooting"})
+		}
+	case "cad":
+		if err := sendCtrlAltDel(); err != nil {
+			s.sendCtl(map[string]any{"t": "toast", "text": "Ctrl+Alt+Del 을 보낼 수 없습니다: " + err.Error()})
+		} else {
+			s.audit("cad", "Ctrl+Alt+Del")
+		}
 	case "clip-set":
 		if err := setClipboard(m.Text); err != nil {
 			s.sendCtl(map[string]any{"t": "toast", "text": "클립보드 설정 실패: " + err.Error()})
@@ -253,6 +286,7 @@ func (s *Session) handleAuth(pw string) {
 		authMu.Unlock()
 		log.Printf("session %s: wrong password (%s)", s.sid, s.user)
 		s.sendHub(map[string]any{"t": "auth", "ok": false, "error": "비밀번호가 올바르지 않습니다."})
+		s.audit("auth-fail", "원격 컴퓨터 접속 비밀번호 틀림")
 		return
 	}
 	authMu.Lock()
@@ -260,7 +294,7 @@ func (s *Session) handleAuth(pw string) {
 	authMu.Unlock()
 	s.authed.Store(true)
 	log.Printf("session %s: authenticated (%s)", s.sid, s.user)
-	s.sendHub(map[string]any{"t": "auth", "ok": true, "name": c.Name, "version": Version})
+	s.sendHub(map[string]any{"t": "auth", "ok": true, "name": c.Name, "version": Version, "caps": agentCaps()})
 	notifySessionsChanged()
 }
 
@@ -335,6 +369,13 @@ func (s *Session) handleOffer(sdp *webrtc.SessionDescription) {
 			s.mu.Unlock()
 			dc.OnMessage(func(m webrtc.DataChannelMessage) {
 				s.HandleMessage(m.Data)
+			})
+		case "file":
+			s.mu.Lock()
+			s.fileDC = dc
+			s.mu.Unlock()
+			dc.OnMessage(func(m webrtc.DataChannelMessage) {
+				s.xfer.Handle(m.Data)
 			})
 		}
 	})

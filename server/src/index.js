@@ -73,6 +73,11 @@ export class Hub extends DurableObject {
     this.loginFails = new Map(); // ip → {n, until}
     // 에이전트 keepalive 는 DO 를 깨우지 않고 자동 응답
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, user TEXT, action TEXT NOT NULL,
+      agent TEXT, agent_name TEXT, detail TEXT, ip TEXT)`);
+    this.sql.exec('CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts)');
     ctx.blockConcurrencyWhile(async () => {
       this.secret = await ctx.storage.get('secret');
       if (!this.secret) {
@@ -121,6 +126,36 @@ export class Hub extends DurableObject {
     return this.verifyToken(t);
   }
 
+  // ---------- 접속 기록 (감사 로그) ----------
+  async audit({ user = '', action, agent = '', detail = '', ip = '' }) {
+    try {
+      let agentName = '';
+      if (agent) agentName = (await this.getAgents())[agent]?.name || '';
+      this.sql.exec('INSERT INTO audit (ts, user, action, agent, agent_name, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        Date.now(), String(user).slice(0, 64), action, agent, agentName, String(detail).slice(0, 500), ip);
+      // 1년 지난 기록은 정리
+      if (Math.random() < 0.01) this.sql.exec('DELETE FROM audit WHERE ts < ?', Date.now() - 365 * 86400 * 1000);
+    } catch (e) {
+      console.log('audit error', e);
+    }
+  }
+
+  listAudit(url) {
+    const q = url.searchParams;
+    const limit = Math.min(Math.max(parseInt(q.get('limit')) || 100, 1), 5000);
+    const where = [], args = [];
+    if (q.get('before')) { where.push('id < ?'); args.push(parseInt(q.get('before'))); }
+    if (q.get('from')) { where.push('ts >= ?'); args.push(parseInt(q.get('from'))); }
+    if (q.get('agent')) { where.push('agent = ?'); args.push(q.get('agent')); }
+    if (q.get('user')) { where.push('user = ?'); args.push(q.get('user')); }
+    if (q.get('action')) {
+      const acts = q.get('action').split(',');
+      where.push(`action IN (${acts.map(() => '?').join(',')})`); args.push(...acts);
+    }
+    const sql = `SELECT * FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
+    return json(this.sql.exec(sql, ...args, limit).toArray());
+  }
+
   // ---------- 상태 ----------
   async getAgents() {
     return (await this.ctx.storage.get('agents')) || {};
@@ -167,6 +202,9 @@ export class Hub extends DurableObject {
         return json({ username: user, isDefault: !!admins[user]?.isDefault });
       }
       if (p === '/api/agents' && request.method === 'GET') return this.listAgents();
+      if (p === '/api/audit' && request.method === 'GET') return this.listAudit(url);
+      this.reqUser = user;
+      this.reqIp = request.headers.get('CF-Connecting-IP') || '';
       let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})\/update$/);
       if (m && request.method === 'POST') return this.requestUpdate(m[1]);
       m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})$/);
@@ -199,9 +237,11 @@ export class Hub extends DurableObject {
     if (!a || !safeEqual(await pbkdf2(password, a.salt), a.hash)) {
       const n = (f?.n || 0) + 1;
       this.loginFails.set(ip, { n: n >= 10 ? 0 : n, until: n >= 10 ? Date.now() + 10 * 60 * 1000 : 0 });
+      await this.audit({ user: username, action: 'login-fail', ip, detail: a ? '비밀번호 틀림' : '없는 아이디' });
       return json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' }, 401);
     }
     this.loginFails.delete(ip);
+    await this.audit({ user: username, action: 'login', ip });
     return json({ token: await this.makeToken(username, a.tokenVer || 0), username, isDefault: !!a.isDefault });
   }
 
@@ -219,6 +259,7 @@ export class Hub extends DurableObject {
     const salt = randId(16);
     admins[username] = { salt, hash: await pbkdf2(password, salt), created: Date.now() };
     await this.ctx.storage.put('admins', admins);
+    await this.audit({ user: this.reqUser, action: 'admin-add', detail: username, ip: this.reqIp });
     return json({ ok: true });
   }
 
@@ -229,6 +270,7 @@ export class Hub extends DurableObject {
     if (!admins[username]) return json({ error: '없는 계정입니다.' }, 404);
     delete admins[username];
     await this.ctx.storage.put('admins', admins);
+    await this.audit({ user: me, action: 'admin-delete', detail: username, ip: this.reqIp });
     return json({ ok: true });
   }
 
@@ -242,6 +284,7 @@ export class Hub extends DurableObject {
     a.isDefault = false;
     a.tokenVer = (a.tokenVer || 0) + 1;
     await this.ctx.storage.put('admins', admins);
+    await this.audit({ user, action: 'password', detail: '내 비밀번호 변경', ip: this.reqIp });
     return json({ ok: true, token: await this.makeToken(user, a.tokenVer) });
   }
 
@@ -257,6 +300,7 @@ export class Hub extends DurableObject {
     a.isDefault = username === 'admin' && password === '1111';
     a.tokenVer = (a.tokenVer || 0) + 1; // 그 계정의 기존 로그인 해제
     await this.ctx.storage.put('admins', admins);
+    await this.audit({ user: me, action: 'password', detail: `'${username}' 비밀번호 재설정`, ip: this.reqIp });
     const out = { ok: true, isDefault: a.isDefault };
     if (username === me) out.token = await this.makeToken(me, a.tokenVer);
     return json(out);
@@ -279,6 +323,7 @@ export class Hub extends DurableObject {
       ip: a.ip,
       online: !!ws,
       viewers: this.viewerSockets(a.id).length,
+      mode: a.mode || 'user',
       // 최근 10분 안의 업데이트 진행 상태
       update: upd && Date.now() - upd.at < 10 * 60 * 1000 ? upd : null,
     };
@@ -295,6 +340,8 @@ export class Hub extends DurableObject {
     if (typeof body.approved === 'boolean') a.approved = body.approved;
     if (body.name) a.customName = true;
     await this.ctx.storage.put('agents', agents);
+    if (body.approved === true) await this.audit({ user: this.reqUser, action: 'agent-approve', agent: id, ip: this.reqIp });
+    if (typeof body.name === 'string') await this.audit({ user: this.reqUser, action: 'agent-rename', agent: id, detail: a.name, ip: this.reqIp });
     const ws = this.agentSocket(id);
     if (ws) ws.send(JSON.stringify({ t: 'status', approved: a.approved }));
     return json({ ok: true });
@@ -308,10 +355,12 @@ export class Hub extends DurableObject {
     att.update = { phase: 'checking', message: '업데이트 요청됨', at: Date.now() };
     ws.serializeAttachment(att);
     ws.send(JSON.stringify({ t: 'do-update' }));
+    await this.audit({ user: this.reqUser, action: 'agent-update', agent: id, ip: this.reqIp });
     return json({ ok: true });
   }
 
   async deleteAgent(id) {
+    await this.audit({ user: this.reqUser, action: 'agent-delete', agent: id, ip: this.reqIp });
     const agents = await this.getAgents();
     delete agents[id];
     await this.ctx.storage.put('agents', agents);
@@ -331,15 +380,18 @@ export class Hub extends DurableObject {
     const secretHash = await sha256(secret);
     let a = agents[id];
     if (a && !safeEqual(a.secretHash, secretHash)) return new Response('forbidden', { status: 403 });
+    const isNew = !a;
     if (!a) {
       a = agents[id] = { id, secretHash, approved: false, created: Date.now() };
     }
+    a.mode = (url.searchParams.get('mode') || 'user').slice(0, 10);
     if (!a.customName) a.name = (url.searchParams.get('name') || id).slice(0, 40);
     a.version = (url.searchParams.get('version') || '').slice(0, 20);
     a.os = (url.searchParams.get('os') || '').slice(0, 20);
     a.ip = request.headers.get('CF-Connecting-IP') || '';
     a.lastSeen = Date.now();
     await this.ctx.storage.put('agents', agents);
+    if (isNew) await this.audit({ action: 'agent-register', agent: id, detail: '새 컴퓨터 설치됨', ip: a.ip });
 
     // 같은 ID 의 이전 연결 정리
     for (const old of this.ctx.getWebSockets('agent:' + id)) old.close(4000, 'replaced');
@@ -369,7 +421,7 @@ export class Hub extends DurableObject {
     const ws = pair[1];
     const sid = randId(9);
     this.ctx.acceptWebSocket(ws, ['va:' + agentId, 'viewer:' + sid]);
-    ws.serializeAttachment({ kind: 'viewer', sid, agentId, user });
+    ws.serializeAttachment({ kind: 'viewer', sid, agentId, user, ip: request.headers.get('CF-Connecting-IP') || '' });
 
     const agentWs = this.agentSocket(agentId);
     if (!a) ws.send(JSON.stringify({ t: 'error', error: '등록되지 않은 컴퓨터입니다.' }));
@@ -405,6 +457,18 @@ export class Hub extends DurableObject {
         }
         if (!m.sid) return;
         const v = this.ctx.getWebSockets('viewer:' + m.sid)[0];
+        const va = v ? v.deserializeAttachment() : null;
+        if (m.t === 'audit') {
+          await this.audit({ user: va?.user || '', action: String(m.action || '').slice(0, 30), agent: att.id, detail: m.detail, ip: va?.ip || '' });
+          return;
+        }
+        if (m.t === 'auth' && v && va) {
+          if (m.ok && !va.authedAt) {
+            va.authedAt = Date.now();
+            v.serializeAttachment(va);
+            await this.audit({ user: va.user, action: 'session-start', agent: att.id, ip: va.ip });
+          }
+        }
         if (v) v.send(message);
       } else {
         // [sid 길이][sid][payload] → 뷰어에게 payload 만 전달
@@ -417,7 +481,19 @@ export class Hub extends DurableObject {
       return;
     }
     if (att.kind === 'viewer') {
-      if (typeof message !== 'string' || message.length > 1_000_000) return;
+      if (typeof message !== 'string') {
+        const agentWs = this.agentSocket(att.agentId);
+        if (!agentWs) return;
+        const sid = enc.encode(att.sid);
+        const payload = new Uint8Array(message);
+        const out = new Uint8Array(1 + sid.length + payload.length);
+        out[0] = sid.length;
+        out.set(sid, 1);
+        out.set(payload, 1 + sid.length);
+        agentWs.send(out);
+        return;
+      }
+      if (message.length > 1_000_000) return;
       let m;
       try {
         m = JSON.parse(message);
@@ -437,6 +513,11 @@ export class Hub extends DurableObject {
     if (att.kind === 'viewer') {
       const agentWs = this.agentSocket(att.agentId);
       if (agentWs) agentWs.send(JSON.stringify({ t: 'close', sid: att.sid }));
+      if (att.authedAt) {
+        const min = Math.round((Date.now() - att.authedAt) / 60000);
+        await this.audit({ user: att.user, action: 'session-end', agent: att.agentId, ip: att.ip,
+          detail: min < 1 ? '1분 미만' : min < 60 ? `${min}분` : `${Math.floor(min / 60)}시간 ${min % 60}분` });
+      }
     } else if (att.kind === 'agent') {
       // 다른 연결로 대체된 경우가 아니면 뷰어에게 알림 (P2P 는 계속될 수 있음)
       if (code !== 4000) {

@@ -58,6 +58,42 @@
               border-radius: 0 0 9px 9px; padding: 3px 14px; color: var(--muted); font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
   #fsHandle img { height: 14px; }
   #btnFull.big { background: var(--panel2); border-color: var(--line); }
+  /* 파일 창 */
+  #filePanel { position: fixed; top: 52px; right: 0; bottom: 0; width: 360px; z-index: 15; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  body.fs #filePanel { top: 0; }
+  body.fp-open #stage { right: 360px; }
+  .fp-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .fp-head .fp-note { font-size: 11.5px; color: var(--muted); flex: 1; }
+  .fp-head button, .fp-bar button { padding: 5px 9px; font-size: 13px; }
+  .fp-places { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 4px; }
+  .fp-places button { padding: 5px 10px; font-size: 12.5px; border-radius: 99px; }
+  .fp-bar { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  #fpPath { flex: 1; min-width: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fp-list { flex: 1; overflow: auto; padding: 4px 6px; }
+  .fp-row { display: flex; align-items: center; gap: 9px; padding: 7px 8px; border-radius: 8px; cursor: default; font-size: 13.5px; }
+  .fp-row:hover { background: var(--panel2); }
+  .fp-row.dir { cursor: pointer; }
+  .fp-row .fi svg { width: 18px; height: 18px; color: #9aa1ab; display: block; }
+  .fp-row.dir .fi svg { color: var(--lime); }
+  .fp-row .fn { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fp-row .fs { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .fp-row .fdl { padding: 3px 8px; font-size: 12px; opacity: 0; }
+  .fp-row:hover .fdl { opacity: 1; }
+  .fp-empty { text-align: center; color: var(--muted); font-size: 13px; padding: 30px 16px; line-height: 1.6; }
+  .fp-transfers { border-top: 1px solid var(--line); max-height: 40%; overflow: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .tr-top { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  .tr-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tr-dir { color: var(--lime); }
+  .tr-x { padding: 2px 7px !important; font-size: 11px !important; }
+  .tr .pbar { height: 6px; background: #2b3036; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .tr .pfill { height: 100%; width: 0; background: var(--grad); transition: width .2s; }
+  .tr-info { font-size: 11.5px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tr.ok .tr-info { color: #cfe98a; } .tr.bad .tr-info { color: #ff9a9d; } .tr.bad .pfill { background: var(--red); }
+  #dropHint { position: absolute; inset: 12px; border: 2px dashed var(--lime); border-radius: 16px; background: rgba(168,210,46,.08); display: grid; place-items: center; pointer-events: none; z-index: 5; }
+  #dropHint div { background: var(--panel); padding: 12px 20px; border-radius: 12px; font-weight: 700; color: #d9f08a; }
+  #stage { position: fixed; }
+  #bar button { white-space: nowrap; flex: none; }
+  @media (max-width: 1450px) { #bar .hide-sm { display: none; } #bar .title { max-width: 140px; } }
   @media (max-width: 900px) { #bar .hide-sm { display: none; } #bar .title { max-width: 110px; } }
 </style>
 </head>
@@ -85,6 +121,9 @@
   </select>
   <button id="btnClipSend" title="내 클립보드 텍스트를 원격 컴퓨터로 보내기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9zM12 11v6M9.5 13.5 12 11l2.5 2.5"/></svg></button>
   <button id="btnClipGet" title="원격 컴퓨터 클립보드 텍스트 가져오기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4h6v3H9zM12 11v6M9.5 14.5 12 17l2.5-2.5"/></svg></button>
+  <button id="btnFiles" hidden title="파일 주고받기 (원격 화면에 파일을 끌어다 놓아도 됩니다)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9.5 12.5 12 10l2.5 2.5"/></svg><span class="hide-sm lbl">파일</span></button>
+  <button id="btnCad" hidden title="Ctrl+Alt+Del 보내기 (잠금 해제·작업 관리자)"><span style="font-size:11.5px;font-weight:700;letter-spacing:-.2px">Ctrl+Alt+Del</span></button>
+  <button id="btnReboot" hidden title="원격 컴퓨터 다시 시작 (켜지면 자동으로 다시 연결)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>
   <button id="btnRefresh" title="화면 새로 고침"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
   <button id="btnPin" class="fs-only" title="막대 고정 (자동으로 숨기지 않음)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></svg></button>
   <span class="sep fs-only"></span>
@@ -96,7 +135,35 @@
 <div id="handle" hidden>⌄ 도구 막대</div>
 <div id="fsHandle" hidden><span>⌄</span><img src="/logo-light.png" alt="sid"></div>
 
-<div id="stage"><canvas id="screen" width="1280" height="720" tabindex="0"></canvas></div>
+<div id="stage"><canvas id="screen" width="1280" height="720" tabindex="0"></canvas>
+  <div id="dropHint" hidden><div>여기에 놓으면 원격 컴퓨터로 보냅니다</div></div>
+</div>
+
+<!-- 파일 주고받기 -->
+<aside id="filePanel" hidden>
+  <div class="fp-head"><b>파일 주고받기</b><span class="fp-note">서버에 저장되지 않고 바로 전달됩니다</span><button id="fpClose" title="닫기">✕</button></div>
+  <div class="fp-places" id="fpPlaces"></div>
+  <div class="fp-bar">
+    <button id="fpUp" title="상위 폴더">↑</button>
+    <span id="fpPath">내 PC</span>
+    <button id="fpRefresh" title="새로 고침">⟳</button>
+    <button id="fpUpload" class="primary" title="내 파일을 이 폴더로 보내기">⬆ 보내기</button>
+    <input type="file" id="fpInput" multiple hidden>
+  </div>
+  <div class="fp-list" id="fpList"></div>
+  <div class="fp-transfers" id="fpTransfers" hidden></div>
+</aside>
+
+<!-- 다시 시작 확인 -->
+<div class="modal-bg" id="rebootModal" hidden>
+  <div class="modal">
+    <h3>원격 컴퓨터 다시 시작</h3>
+    <p>원격 컴퓨터를 다시 시작합니다. 다시 켜지면 자동으로 연결합니다.</p>
+    <label class="showpw" style="margin-top:14px"><input type="checkbox" id="rbForce"> 열려 있는 프로그램을 강제로 닫기</label>
+    <p style="font-size:12.5px;margin:4px 0 0 25px;color:#ff9a9d">켜면 저장하지 않은 작업이 사라질 수 있습니다</p>
+    <div class="btns"><button id="rbCancel">취소</button><button class="primary" id="rbOk">다시 시작</button></div>
+  </div>
+</div>
 
 <div id="overlay">
   <div class="box" id="ovBox"></div>

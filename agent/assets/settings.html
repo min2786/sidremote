@@ -72,6 +72,13 @@
     </div>
   </section>
 
+  <section class="card" id="fullCard" hidden>
+    <h2>전체 기능 설치</h2>
+    <div class="sub">지금은 <b>기본 모드</b>입니다. 잠금 화면·로그인 화면, UAC 확인 창, 관리자 권한으로 실행한 프로그램은 원격으로 보거나 조작할 수 없고, Ctrl+Alt+Del 도 보낼 수 없습니다.
+      전체 기능을 설치하면 모두 가능해집니다. (이 컴퓨터에서 관리자 승인 창에 '예'를 한 번 눌러야 하며, 컴퓨터 ID·비밀번호는 그대로 유지됩니다)</div>
+    <div class="actions"><button class="primary" id="btnFull">전체 기능 설치</button><span class="msg" id="fullMsg"></span></div>
+  </section>
+
   <section class="card" id="sessCard" hidden>
     <h2>지금 이 컴퓨터를 제어 중인 연결</h2>
     <ul class="sess" id="sessList"></ul>
@@ -107,7 +114,7 @@
         <select id="fps"><option>15</option><option>24</option><option>30</option><option>45</option><option>60</option></select>
       </div>
     </div>
-    <label class="check"><input type="checkbox" id="autostart"> Windows 시작 시 자동 실행</label>
+    <label class="check" id="autostartRow"><input type="checkbox" id="autostart"> Windows 시작 시 자동 실행</label>
     <label class="check"><input type="checkbox" id="autoUpdate"> 새 버전 자동 업데이트</label>
     <details>
       <summary>고급 설정</summary>
@@ -195,6 +202,8 @@ async function refresh() {
   $('agentId').textContent = s.agentId.replace(/(.{4})(?=.)/g, '$1 ');
   $('ver').textContent = s.version;
   $('pwWarn').hidden = s.hasPassword;
+  $('fullCard').hidden = s.mode !== 'user';
+  $('autostartRow').hidden = s.mode === 'service'; // 서비스 모드는 항상 실행
   $('pwHint').textContent = s.hasPassword ? '(설정됨)' : '(필수)';
   const list = s.sessions || [];
   $('sessCard').hidden = list.length === 0;
@@ -218,6 +227,11 @@ $('btnSave').onclick = async () => {
   });
   if (r.ok) { m.className = 'msg ok'; m.textContent = '저장했습니다.'; $('pw').value = $('pw2').value = ''; refresh(); }
   else { m.className = 'msg err'; m.textContent = r.error; }
+};
+$('btnFull').onclick = async () => {
+  $('fullMsg').className = 'msg'; $('fullMsg').textContent = '설치파일을 내려받는 중... 잠시 후 관리자 승인 창이 뜨면 [예]를 눌러 주세요.';
+  const r = await api('/api/install-full', {});
+  if (!r.ok) { $('fullMsg').className = 'msg err'; $('fullMsg').textContent = r.error; }
 };
 $('btnDisc').onclick = async () => { await api('/api/disconnect', {}); refresh(); };
 $('btnUpd').onclick = async () => {

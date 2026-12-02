@@ -59,6 +59,7 @@ func agentURL(c Config) string {
 	q.Set("name", c.Name)
 	q.Set("version", Version)
 	q.Set("os", runtime.GOOS)
+	q.Set("mode", runMode())
 	return base + "/ws/agent?" + q.Encode()
 }
 
@@ -137,7 +138,17 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 			return
 		}
 		conn.SetReadDeadline(time.Now().Add(70 * time.Second))
-		if typ != websocket.TextMessage || string(data) == "pong" {
+		if typ == websocket.BinaryMessage {
+			// 중계 모드 파일 조각: [sid 길이][sid][payload]
+			if len(data) > 1 && int(data[0])+1 <= len(data) {
+				sid := string(data[1 : 1+int(data[0])])
+				if s := h.get(sid); s != nil {
+					s.xfer.Handle(data[1+int(data[0]):])
+				}
+			}
+			continue
+		}
+		if string(data) == "pong" {
 			continue
 		}
 		var m struct {
@@ -162,7 +173,7 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 			h.mu.Lock()
 			h.sessions[m.Sid] = s
 			h.mu.Unlock()
-			s.sendHub(map[string]any{"t": "hello", "name": getConfig().Name, "version": Version, "hasPassword": getConfig().PasswordHash != ""})
+			s.sendHub(map[string]any{"t": "hello", "name": getConfig().Name, "version": Version, "hasPassword": getConfig().PasswordHash != "", "caps": agentCaps()})
 		case "close":
 			if s := h.get(m.Sid); s != nil {
 				go s.Close()

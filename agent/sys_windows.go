@@ -124,9 +124,10 @@ func setAutostart(on bool) error {
 
 // ---- 단일 실행 ----
 var instanceMutex windows.Handle
+var instanceName = `Local\SIDRemoteAgent`
 
 func acquireSingleInstance(wait bool) bool {
-	name, _ := windows.UTF16PtrFromString(`Local\SIDRemoteAgent`)
+	name, _ := windows.UTF16PtrFromString(instanceName)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		h, err := windows.CreateMutex(nil, false, name)
@@ -152,6 +153,9 @@ func releaseSingleInstance() {
 }
 
 func openBrowser(url string) {
+	if machineMode {
+		return // SYSTEM 권한으로 브라우저를 띄우지 않음 (트레이 아이콘이 엶)
+	}
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Start()

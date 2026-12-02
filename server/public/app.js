@@ -79,7 +79,9 @@ function setTab(name) {
   document.querySelectorAll('nav [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $('#tab-pcs').hidden = name !== 'pcs';
   $('#tab-admins').hidden = name !== 'admins';
+  $('#tab-audit').hidden = name !== 'audit';
   if (name === 'admins') loadAdmins();
+  if (name === 'audit') { fillAuditFilters(); loadAudit(); }
 }
 document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 document.querySelectorAll('[data-goto]').forEach((b) => (b.onclick = () => setTab(b.dataset.goto)));
@@ -149,7 +151,7 @@ function card(a) {
   return `<div class="pc ${a.online ? '' : 'offline'}">
     <div class="head"><div class="ico">${pcIcon}</div>
       <div style="min-width:0;flex:1"><div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
-      <div class="meta">ID <b>${fmtId(a.id)}</b></div></div></div>
+      <div class="meta">ID <b>${fmtId(a.id)}</b>${a.mode === 'user' && a.approved ? '<span class="mode-user" title="기본 모드: 잠금 화면·UAC·관리자 권한 창은 제어할 수 없습니다. 그 컴퓨터의 SID Remote 설정 화면에서 [전체 기능 설치]를 누르면 해결됩니다.">기본 모드</span>' : ''}</div></div></div>
     <div style="display:flex;justify-content:space-between;align-items:center">${badge}<span class="meta">${a.approved && latest && a.version && verNewer(latest, a.version) ? '<span class="dot-new" title="새 버전 있음"></span>' : ''}v${esc((a.version || '-').replace(/^v/, ''))}${a.ip ? ' · ' + esc(a.ip) : ''}</span></div>
     ${updHtml}
     <div class="actions">${main}
@@ -261,3 +263,76 @@ $('#addForm').onsubmit = async (e) => {
 };
 
 token ? showApp() : showLogin();
+
+
+// ---- 접속 기록 ----
+const ACT = {
+  'login': ['로그인', ''], 'login-fail': ['로그인 실패', 'bad'],
+  'session-start': ['원격 접속 시작', 'session'], 'session-end': ['원격 접속 종료', 'session'], 'auth-fail': ['컴퓨터 비밀번호 틀림', 'bad'],
+  'file-upload': ['파일 보냄', 'file'], 'file-download': ['파일 받음', 'file'],
+  'reboot': ['다시 시작', 'power'], 'cad': ['Ctrl+Alt+Del', 'power'],
+  'agent-register': ['새 컴퓨터 설치', 'manage'], 'agent-approve': ['컴퓨터 승인', 'manage'], 'agent-rename': ['컴퓨터 이름 변경', 'manage'],
+  'agent-delete': ['컴퓨터 삭제', 'manage'], 'agent-update': ['업데이트 요청', 'manage'],
+  'admin-add': ['관리자 추가', 'manage'], 'admin-delete': ['관리자 삭제', 'manage'], 'password': ['비밀번호 변경', 'manage'],
+};
+let auditRows = [];
+function auditQuery(extra = {}) {
+  const q = new URLSearchParams();
+  const days = Number($('#afRange').value);
+  if (days) {
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1));
+    q.set('from', d.getTime());
+  }
+  if ($('#afKind').value) q.set('action', $('#afKind').value);
+  if ($('#afAgent').value) q.set('agent', $('#afAgent').value);
+  if ($('#afUser').value) q.set('user', $('#afUser').value);
+  for (const [k, v] of Object.entries(extra)) q.set(k, v);
+  return '/api/audit?' + q;
+}
+async function fillAuditFilters() {
+  const sel = $('#afAgent'), cur = sel.value;
+  sel.innerHTML = '<option value="">모든 컴퓨터</option>' + agents.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+  sel.value = cur;
+  try {
+    const admins = await api('/api/admins');
+    const us = $('#afUser'), cu = us.value;
+    us.innerHTML = '<option value="">모든 관리자</option>' + admins.map((x) => `<option>${esc(x.username)}</option>`).join('');
+    us.value = cu;
+  } catch {}
+}
+function fmtTime(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function auditRow(r) {
+  const [label, cls] = ACT[r.action] || [r.action, ''];
+  return `<tr><td class="t">${fmtTime(r.ts)}</td><td>${esc(r.user || '-')}</td><td>${esc(r.agent_name || (r.agent ? fmtId(r.agent) : '-'))}</td>
+    <td><span class="act ${cls}">${esc(label)}</span><span class="det">${esc(r.detail || '')}</span></td><td class="ip">${esc(r.ip || '')}</td></tr>`;
+}
+async function loadAudit(more = false) {
+  try {
+    const extra = { limit: 100 };
+    if (more && auditRows.length) extra.before = auditRows[auditRows.length - 1].id;
+    const rows = await api(auditQuery(extra));
+    auditRows = more ? auditRows.concat(rows) : rows;
+    $('#auditRows').innerHTML = auditRows.length ? auditRows.map(auditRow).join('')
+      : '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:40px">기록이 없습니다</td></tr>';
+    $('#afMore').hidden = rows.length < 100;
+  } catch (err) { toast(err.message); }
+}
+['#afRange', '#afKind', '#afAgent', '#afUser'].forEach((id) => ($(id).onchange = () => loadAudit()));
+$('#afMore').onclick = () => loadAudit(true);
+$('#afCsv').onclick = async () => {
+  try {
+    const rows = await api(auditQuery({ limit: 5000 }));
+    const q = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const lines = [['시간', '관리자', '컴퓨터', '컴퓨터 ID', '종류', '내용', 'IP'].map(q).join(',')]
+      .concat(rows.map((r) => [fmtTime(r.ts), r.user, r.agent_name, r.agent, (ACT[r.action] || [r.action])[0], r.detail, r.ip].map(q).join(',')));
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `SID-Remote-접속기록-${fmtTime(Date.now()).slice(0, 10)}.csv`;
+    a.click();
+  } catch (err) { toast(err.message); }
+};

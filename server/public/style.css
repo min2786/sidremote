@@ -132,3 +132,17 @@ table td:last-child button { margin-left: 6px; }
 .showpw { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; margin-top: 10px; cursor: pointer; }
 .showpw input { width: auto; margin: 0; accent-color: var(--lime); }
 .hint { color: #f7cd7c; font-size: 13px; margin-top: 8px; min-height: 0; }
+
+/* 접속 기록 */
+.audit-filters select { width: auto; padding: 8px 10px; font-size: 13.5px; }
+table.audit td { font-size: 13.5px; vertical-align: top; }
+table.audit td.t { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.audit td.ip { color: var(--muted); font-size: 12.5px; }
+.act { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 6px; background: var(--panel2); margin-right: 8px; white-space: nowrap; }
+.act.session { color: #cfe98a; background: rgba(168,210,46,.12); }
+.act.file { color: #9fd8ff; background: rgba(90,180,255,.12); }
+.act.power { color: #f7cd7c; background: rgba(245,177,61,.12); }
+.act.bad { color: #ff9a9d; background: rgba(255,93,98,.1); }
+.act.manage { color: #c9b8ff; background: rgba(150,120,255,.12); }
+.audit .det { color: var(--muted); word-break: break-all; }
+.mode-user { font-size: 11.5px; color: #f7cd7c; background: rgba(245,177,61,.1); border: 1px solid rgba(245,177,61,.25); border-radius: 6px; padding: 1px 7px; margin-left: 6px; cursor: help; }

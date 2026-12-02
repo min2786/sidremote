@@ -77,7 +77,7 @@ func (a *App) startSettingsServer() (string, error) {
 			"version": Version, "agentId": c.AgentID, "name": c.Name, "serverUrl": c.ServerURL,
 			"connected": a.hub.connected.Load(), "approved": a.hub.approved.Load(), "lastError": lastErr,
 			"hasPassword": c.PasswordHash != "", "quality": c.Quality, "maxFps": c.MaxFPS,
-			"autoUpdate": c.AutoUpdate, "autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(),
+			"autoUpdate": c.AutoUpdate, "autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(), "mode": runMode(),
 		})
 	})
 	post := func(path string, fn func(w http.ResponseWriter, body map[string]any)) {
@@ -156,6 +156,17 @@ func (a *App) startSettingsServer() (string, error) {
 	})
 	post("/api/disconnect", func(w http.ResponseWriter, b map[string]any) {
 		a.DisconnectAll()
+		writeJSON(w, map[string]any{"ok": true})
+	})
+	post("/api/install-full", func(w http.ResponseWriter, b map[string]any) {
+		if machineMode {
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+		if err := installFull(); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	post("/api/update", func(w http.ResponseWriter, b map[string]any) {

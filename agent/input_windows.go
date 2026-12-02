@@ -58,11 +58,17 @@ type keybdInput struct {
 }
 
 func sendMouse(dx, dy int32, data uint32, flags uint32) {
-	in := mouseInput{Typ: inputMouse, Dx: dx, Dy: dy, MouseData: data, Flags: flags}
-	pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	onInputThread(func() {
+		in := mouseInput{Typ: inputMouse, Dx: dx, Dy: dy, MouseData: data, Flags: flags}
+		pSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 func sendKey(vk uint16, up bool, ext bool) {
+	onInputThread(func() { sendKeyNow(vk, up, ext) })
+}
+
+func sendKeyNow(vk uint16, up bool, ext bool) {
 	scan, _, _ := pMapVirtualKeyW.Call(uintptr(vk), 0)
 	var f uint32
 	if up {

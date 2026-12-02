@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -64,16 +65,48 @@ func setupLog() {
 
 func main() {
 	tray := flag.Bool("tray", false, "트레이로 조용히 시작")
+	settings := flag.Bool("settings", false, "설정 화면 열기")
 	updated := flag.Bool("updated", false, "업데이트 직후 실행")
 	server := flag.String("server", "", "서버 주소 지정(테스트용)")
+	install := flag.Bool("install", false, "서비스 설치 (설치파일이 사용)")
+	uninstall := flag.Bool("uninstall", false, "서비스 제거 (설치파일이 사용)")
+	service := flag.Bool("service", false, "윈도우 서비스로 실행")
+	worker := flag.Bool("worker", false, "서비스가 화면 세션에 띄우는 작업 프로세스")
 	flag.Parse()
+
+	switch {
+	case *install:
+		if err := installService(); err != nil {
+			fmt.Fprintln(os.Stderr, "서비스 설치 실패:", err)
+			os.Exit(1)
+		}
+		return
+	case *uninstall:
+		uninstallService()
+		return
+	case *service:
+		runService()
+		return
+	case *worker:
+		machineMode = true
+	default:
+		// 전체 기능(서비스)이 설치된 컴퓨터 → 사용자 화면에는 트레이 아이콘만
+		if serviceInstalled() {
+			setupDPI()
+			runTrayClient(*settings || !*tray)
+			return
+		}
+	}
 
 	setupDPI()
 	setupLog()
-	log.Printf("SID Remote %s 시작", Version)
+	log.Printf("SID Remote %s 시작 (%s)", Version, runMode())
 	go cleanupOldExe()
 
-	if !acquireSingleInstance(*updated) {
+	if machineMode {
+		instanceName = `Global\SIDRemoteWorker`
+	}
+	if !acquireSingleInstance(*updated || machineMode) {
 		// 이미 실행 중 → 설정 화면만 열어줌
 		if b, err := os.ReadFile(filepath.Join(configDir(), "settings.url")); err == nil {
 			openBrowser(string(b))
@@ -99,11 +132,19 @@ func main() {
 		log.Printf("settings server: %v", err)
 	}
 	a.settingsURL = url
-	os.WriteFile(filepath.Join(configDir(), "settings.url"), []byte(url), 0o600)
+	os.WriteFile(filepath.Join(configDir(), "settings.url"), []byte(url), 0o644)
 
 	go a.hub.Run(ctx)
 	go a.updateLoop()
 
+	if machineMode {
+		// 서비스가 띄운 작업 프로세스: 트레이 없이 계속 실행, 서비스가 사라지면 종료
+		go watchService(ctx, a.Quit)
+		<-ctx.Done()
+		a.DisconnectAll()
+		time.Sleep(300 * time.Millisecond)
+		return
+	}
 	if (!*tray && !*updated) || getConfig().PasswordHash == "" {
 		go func() {
 			time.Sleep(500 * time.Millisecond)
@@ -127,6 +168,15 @@ func (a *App) Quit() {
 
 func (a *App) Restart(exe string) {
 	a.DisconnectAll()
+	if machineMode {
+		// 서비스에 다시 시작 요청 → 서비스가 새 실행 파일로 다시 뜨고 작업 프로세스도 새로 띄움
+		if err := ipcCall("/restart"); err != nil {
+			log.Printf("restart via service: %v", err)
+		}
+		releaseSingleInstance()
+		time.Sleep(300 * time.Millisecond)
+		os.Exit(0)
+	}
 	releaseSingleInstance()
 	if err := startDetached(exe, "--tray", "--updated"); err != nil {
 		log.Printf("restart: %v", err)

@@ -10,6 +10,10 @@ on:
       version:
         description: "버전 (예: 1.0.1)"
         required: true
+      prerelease:
+        description: "시험판 (설치된 PC는 자동 업데이트하지 않음)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -78,7 +82,8 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: SID Remote ${{ steps.ver.outputs.tag }}
-          make_latest: true
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          make_latest: ${{ github.event.inputs.prerelease != 'true' }}
           body: |
             ## 설치
             원격 제어할 컴퓨터에서 **SIDRemote-Setup.exe** 를 내려받아 실행하세요.

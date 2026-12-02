@@ -34,6 +34,7 @@
     <span class="app">REMOTE</span>
     <nav>
       <button data-tab="pcs" class="active">원격 컴퓨터</button>
+      <button data-tab="audit">접속 기록</button>
       <button data-tab="admins">관리자 계정</button>
     </nav>
     <span class="spacer"></span>
@@ -55,6 +56,31 @@
     </div>
     <div id="pending"></div>
     <div class="grid" id="pcGrid"></div>
+  </main>
+
+  <main class="page" id="tab-audit" hidden>
+    <h1>접속 기록</h1>
+    <p class="lead">누가, 언제, 어느 컴퓨터에 접속해서 무엇을 했는지 기록됩니다. (1년 보관)</p>
+    <div class="toolbar-row audit-filters">
+      <select id="afRange"><option value="1">오늘</option><option value="7" selected>최근 7일</option><option value="30">최근 30일</option><option value="90">최근 90일</option><option value="0">전체</option></select>
+      <select id="afKind">
+        <option value="">모든 기록</option>
+        <option value="session-start,session-end,auth-fail">원격 접속</option>
+        <option value="file-upload,file-download">파일 전송</option>
+        <option value="reboot,cad">다시 시작·Ctrl+Alt+Del</option>
+        <option value="login,login-fail">관리 페이지 로그인</option>
+        <option value="agent-register,agent-approve,agent-rename,agent-delete,agent-update,admin-add,admin-delete,password">관리 작업</option>
+      </select>
+      <select id="afAgent"><option value="">모든 컴퓨터</option></select>
+      <select id="afUser"><option value="">모든 관리자</option></select>
+      <span style="flex:1"></span>
+      <button id="afCsv">⬇ CSV 내보내기</button>
+    </div>
+    <table class="audit">
+      <thead><tr><th style="width:150px">시간</th><th style="width:110px">관리자</th><th style="width:170px">컴퓨터</th><th>내용</th><th style="width:130px">IP</th></tr></thead>
+      <tbody id="auditRows"></tbody>
+    </table>
+    <div style="text-align:center;margin-top:14px"><button id="afMore" hidden>더 보기</button></div>
   </main>
 
   <main class="page" id="tab-admins" hidden>

@@ -114,6 +114,8 @@ type bitmapInfoHeader struct {
 }
 
 type gdiCapturer struct {
+	desk  deskTracker
+	n     int
 	memDC uintptr
 	bmp   uintptr
 	old   uintptr
@@ -124,6 +126,8 @@ type gdiCapturer struct {
 func newCapturer() capturer { return &gdiCapturer{} }
 
 func (c *gdiCapturer) release() {
+	desk, n := c.desk, c.n
+	defer func() { c.desk, c.n = desk, n }()
 	if c.memDC != 0 {
 		if c.old != 0 {
 			pSelectObject.Call(c.memDC, c.old)
@@ -151,9 +155,14 @@ func (c *gdiCapturer) Grab(r Rect) ([]byte, int, error) {
 	if r.W <= 0 || r.H <= 0 {
 		return nil, 0, errors.New("empty rect")
 	}
+	// 잠금 화면·UAC 로 바뀌었는지 확인 (서비스 모드)
+	c.n++
+	if machineMode && c.n%3 == 0 && c.desk.sync() {
+		c.release()
+	}
 	screen, _, _ := pGetDC.Call(0)
 	if screen == 0 {
-		attachInputDesktop()
+		c.desk.sync()
 		return nil, 0, errors.New("GetDC failed")
 	}
 	defer pReleaseDC.Call(0, screen)
@@ -177,7 +186,7 @@ func (c *gdiCapturer) Grab(r Rect) ([]byte, int, error) {
 	}
 	ok, _, _ := pBitBlt.Call(c.memDC, 0, 0, uintptr(r.W), uintptr(r.H), screen, uintptr(int32(r.X)), uintptr(int32(r.Y)), srcCopy)
 	if ok == 0 {
-		attachInputDesktop()
+		c.desk.sync()
 		return nil, 0, errors.New("BitBlt failed")
 	}
 	pGdiFlush.Call()
