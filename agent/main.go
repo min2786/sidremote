@@ -16,6 +16,9 @@ import (
 //go:embed assets/icon.ico
 var iconICO []byte
 
+//go:embed assets/icon-update.ico
+var iconUpdateICO []byte
+
 //go:embed assets/logo.png
 var logoPNG []byte
 
@@ -28,8 +31,9 @@ type App struct {
 	hub         *Hub
 	settingsURL string
 
-	updMu        sync.Mutex
-	updateStatus atomic.Value
+	updMu     sync.Mutex
+	updState  atomic.Value // UpdateState
+	latestVer atomic.Value // string
 }
 
 var sessionsChanged = make(chan struct{}, 1)
@@ -86,7 +90,9 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{ctx: ctx, cancel: cancel, hub: newHub()}
 	appHub = a.hub
-	a.updateStatus.Store("")
+	a.updState.Store(UpdateState{Phase: "idle"})
+	a.latestVer.Store("")
+	a.hub.onUpdateRequest = func() { go a.CheckUpdate(updRemote) }
 
 	url, err := a.startSettingsServer()
 	if err != nil {

@@ -17,11 +17,19 @@ var settingsHTML []byte
 
 // 이 컴퓨터에서만 열리는 설정 화면 (127.0.0.1 + 임의 토큰)
 func (a *App) startSettingsServer() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// 고정 포트 우선 → 업데이트로 다시 시작해도 열려 있던 설정 화면이 그대로 이어짐
+	ln, err := net.Listen("tcp", "127.0.0.1:47821")
+	if err != nil {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		return "", err
 	}
-	key := randHex(16)
+	key := getConfig().SettingsKey
+	if key == "" {
+		key = randHex(16)
+		updateConfig(func(c *Config) { c.SettingsKey = key })
+	}
 	mux := http.NewServeMux()
 
 	authed := func(r *http.Request) bool {
@@ -64,12 +72,12 @@ func (a *App) startSettingsServer() (string, error) {
 			sess = append(sess, map[string]any{"user": s.user, "since": s.started.Format("15:04:05"), "transport": s.Transport()})
 		}
 		lastErr, _ := a.hub.lastErr.Load().(string)
-		upd, _ := a.updateStatus.Load().(string)
+		upd := a.UpdateState()
 		writeJSON(w, map[string]any{
 			"version": Version, "agentId": c.AgentID, "name": c.Name, "serverUrl": c.ServerURL,
 			"connected": a.hub.connected.Load(), "approved": a.hub.approved.Load(), "lastError": lastErr,
 			"hasPassword": c.PasswordHash != "", "quality": c.Quality, "maxFps": c.MaxFPS,
-			"autoUpdate": c.AutoUpdate, "autostart": autostartEnabled(), "sessions": sess, "updateStatus": upd,
+			"autoUpdate": c.AutoUpdate, "autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(),
 		})
 	})
 	post := func(path string, fn func(w http.ResponseWriter, body map[string]any)) {
@@ -151,8 +159,8 @@ func (a *App) startSettingsServer() (string, error) {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	post("/api/update", func(w http.ResponseWriter, b map[string]any) {
-		msg := a.CheckUpdate(true)
-		writeJSON(w, map[string]any{"ok": true, "message": msg})
+		go a.CheckUpdate(updLocal) // 진행 상황은 /api/state 로 실시간 확인
+		writeJSON(w, map[string]any{"ok": true})
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}

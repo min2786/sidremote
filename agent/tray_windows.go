@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"fyne.io/systray"
@@ -22,13 +23,28 @@ func runTray(a *App) {
 		mStatus.Disable()
 		systray.AddSeparator()
 		mSettings := systray.AddMenuItem("설정 열기", "비밀번호·이름 설정")
+		mAdmin := systray.AddMenuItem("관리 페이지 열기", "원격 제어 관리 웹페이지")
 		mDisconnect := systray.AddMenuItem("원격 연결 모두 끊기", "")
 		mUpdate := systray.AddMenuItem("업데이트 확인", "")
 		mAuto := systray.AddMenuItemCheckbox("Windows 시작 시 자동 실행", "", autostartEnabled())
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("종료", "")
 
+		badge := false
 		refresh := func() {
+			if v := a.UpdateAvailable(); v != "" {
+				if !badge {
+					systray.SetIcon(iconUpdateICO)
+					badge = true
+				}
+				mUpdate.SetTitle("새 버전 " + v + " 설치")
+			} else {
+				if badge {
+					systray.SetIcon(iconICO)
+					badge = false
+				}
+				mUpdate.SetTitle("업데이트 확인")
+			}
 			n := a.hub.ActiveCount()
 			status := "서버 연결 끊김"
 			if a.hub.connected.Load() {
@@ -56,10 +72,13 @@ func runTray(a *App) {
 					refresh()
 				case <-mSettings.ClickedCh:
 					openBrowser(a.settingsURL)
+				case <-mAdmin.ClickedCh:
+					openBrowser(strings.TrimRight(getConfig().ServerURL, "/") + "/")
 				case <-mDisconnect.ClickedCh:
 					a.DisconnectAll()
 				case <-mUpdate.ClickedCh:
-					go a.CheckUpdate(true)
+					go a.CheckUpdate(updLocal)
+					openBrowser(a.settingsURL) // 진행 상황 표시
 				case <-mAuto.ClickedCh:
 					on := !mAuto.Checked()
 					if setAutostart(on) == nil {

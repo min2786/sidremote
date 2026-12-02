@@ -26,6 +26,8 @@ type Hub struct {
 	lastErr   atomic.Value // string
 
 	reconnect chan struct{}
+
+	onUpdateRequest func() // 관리 웹페이지에서 '업데이트' 요청
 }
 
 func newHub() *Hub {
@@ -151,6 +153,10 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 		switch m.T {
 		case "status":
 			h.approved.Store(m.Approved)
+		case "do-update":
+			if h.onUpdateRequest != nil {
+				h.onUpdateRequest()
+			}
 		case "open":
 			s := newSession(h, m.Sid, m.User)
 			h.mu.Lock()

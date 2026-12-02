@@ -142,7 +142,9 @@ export class Hub extends DurableObject {
         return json({ username: user, isDefault: !!admins[user]?.isDefault });
       }
       if (p === '/api/agents' && request.method === 'GET') return this.listAgents();
-      let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})$/);
+      let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})\/update$/);
+      if (m && request.method === 'POST') return this.requestUpdate(m[1]);
+      m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})$/);
       if (m && request.method === 'POST') return this.updateAgent(m[1], await request.json());
       if (m && request.method === 'DELETE') return this.deleteAgent(m[1]);
       if (p === '/api/admins' && request.method === 'GET') return this.listAdmins();
@@ -217,7 +219,10 @@ export class Hub extends DurableObject {
   // ---------- 원격 컴퓨터 ----------
   async listAgents() {
     const agents = await this.getAgents();
-    const list = Object.values(agents).map((a) => ({
+    const list = Object.values(agents).map((a) => {
+      const ws = this.agentSocket(a.id);
+      const upd = ws ? ws.deserializeAttachment()?.update : null;
+      return {
       id: a.id,
       name: a.name,
       approved: a.approved,
@@ -226,9 +231,12 @@ export class Hub extends DurableObject {
       lastSeen: a.lastSeen,
       created: a.created,
       ip: a.ip,
-      online: !!this.agentSocket(a.id),
+      online: !!ws,
       viewers: this.viewerSockets(a.id).length,
-    }));
+      // 최근 10분 안의 업데이트 진행 상태
+      update: upd && Date.now() - upd.at < 10 * 60 * 1000 ? upd : null,
+    };
+    });
     list.sort((x, y) => (y.online - x.online) || (x.approved === y.approved ? x.name.localeCompare(y.name) : x.approved ? 1 : -1));
     return json(list);
   }
@@ -243,6 +251,17 @@ export class Hub extends DurableObject {
     await this.ctx.storage.put('agents', agents);
     const ws = this.agentSocket(id);
     if (ws) ws.send(JSON.stringify({ t: 'status', approved: a.approved }));
+    return json({ ok: true });
+  }
+
+  async requestUpdate(id) {
+    const ws = this.agentSocket(id);
+    if (!ws) return json({ error: '컴퓨터가 오프라인입니다.' }, 409);
+    if (this.viewerSockets(id).length) return json({ error: '원격 제어 중인 컴퓨터는 업데이트할 수 없습니다. 연결을 끊은 뒤 다시 시도하세요.' }, 409);
+    const att = ws.deserializeAttachment();
+    att.update = { phase: 'checking', message: '업데이트 요청됨', at: Date.now() };
+    ws.serializeAttachment(att);
+    ws.send(JSON.stringify({ t: 'do-update' }));
     return json({ ok: true });
   }
 
@@ -326,6 +345,16 @@ export class Hub extends DurableObject {
         try {
           m = JSON.parse(message);
         } catch {
+          return;
+        }
+        if (m.t === 'update') {
+          // 업데이트 진행 상황을 연결 정보에 기록 (관리 웹페이지에 실시간 표시)
+          att.update = {
+            phase: String(m.phase || ''), version: String(m.version || '').slice(0, 20),
+            received: Number(m.received) || 0, total: Number(m.total) || 0,
+            message: String(m.message || '').slice(0, 200), at: Date.now(),
+          };
+          ws.serializeAttachment(att);
           return;
         }
         if (!m.sid) return;

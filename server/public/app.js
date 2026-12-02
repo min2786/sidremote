@@ -3,6 +3,21 @@ const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 let token = localStorage.getItem('sidr_token');
 let agents = [];
 let timer;
+let latest = ''; // GitHub 최신 버전
+const prevVer = {};
+const PH = { checking: '새 버전 확인 중', downloading: '내려받는 중', verifying: '파일 검증 중', installing: '설치 중', restarting: '다시 시작하는 중' };
+function verNewer(a, b) {
+  const p = (v) => String(v || '').replace(/^v/, '').split('.').map((n) => parseInt(n) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+async function loadLatest() {
+  try {
+    const r = await fetch('https://api.github.com/repos/min2786/sidremote/releases/latest');
+    if (r.ok) latest = (await r.json()).tag_name || '';
+  } catch {}
+}
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {
@@ -35,13 +50,14 @@ async function showApp() {
     $('#defaultPwBanner').hidden = !me.isDefault;
   } catch { return; }
   $('#loginView').hidden = true; $('#appView').hidden = false;
-  loadAgents();
-  clearInterval(timer);
-  timer = setInterval(loadAgents, 4000);
+  loadLatest().then(render);
+  setInterval(loadLatest, 10 * 60 * 1000);
+  clearTimeout(timer);
+  pollLoop();
 }
 
 function logout() {
-  token = null; localStorage.removeItem('sidr_token'); clearInterval(timer); showLogin();
+  token = null; localStorage.removeItem('sidr_token'); clearTimeout(timer); showLogin();
 }
 
 $('#loginForm').onsubmit = async (e) => {
@@ -83,7 +99,19 @@ const fmtId = (id) => id.replace(/(.{4})(?=.)/g, '$1 ');
 
 async function loadAgents() {
   try { agents = await api('/api/agents'); } catch { return; }
+  for (const a of agents) {
+    if (prevVer[a.id] && a.version && prevVer[a.id] !== a.version && verNewer(a.version, prevVer[a.id])) toast(`${a.name} → v${a.version.replace(/^v/, '')} 업데이트 완료`);
+    if (a.version) prevVer[a.id] = a.version;
+  }
   render();
+}
+// 업데이트 진행 중인 컴퓨터가 있으면 1초마다, 평소엔 4초마다 갱신
+function pollLoop() {
+  loadAgents().finally(() => {
+    if (!token) return;
+    const busy = agents.some((a) => a.update && PH[a.update.phase]);
+    timer = setTimeout(pollLoop, busy ? 1000 : 4000);
+  });
 }
 
 function render() {
@@ -105,11 +133,25 @@ function card(a) {
   const main = !a.approved
     ? `<button class="primary grow" data-act="approve" data-id="${a.id}">승인</button>`
     : `<button class="primary grow" data-act="connect" data-id="${a.id}" ${a.online ? '' : 'disabled'}>원격 접속</button>`;
+  const u = a.update;
+  let updHtml = '';
+  if (u && PH[u.phase] && a.online) {
+    let pct = null;
+    if (u.phase === 'downloading' && u.total > 0) pct = Math.min(100, Math.round((u.received / u.total) * 100));
+    if (['verifying', 'installing', 'restarting'].includes(u.phase)) pct = 100;
+    updHtml = `<div class="upd"><div class="pbar"><div class="pfill ${pct === null ? 'ind' : ''}" style="width:${pct ?? 0}%"></div></div>
+      <div class="ptext"><span>${esc(u.version || '')} ${PH[u.phase]}</span><span>${pct !== null ? pct + '%' : ''}</span></div></div>`;
+  } else if (u && (u.phase === 'error' || u.phase === 'waiting') && a.online) {
+    updHtml = `<div class="upd-msg ${u.phase}">${esc(u.message)}</div>`;
+  } else if (a.approved && a.online && latest && a.version && a.version !== 'dev' && verNewer(latest, a.version)) {
+    updHtml = `<button class="upd-btn" data-act="update" data-id="${a.id}" ${a.viewers ? 'disabled title="원격 제어 중에는 업데이트할 수 없습니다"' : ''}>⬆ ${esc(latest)} 로 업데이트</button>`;
+  }
   return `<div class="pc ${a.online ? '' : 'offline'}">
     <div class="head"><div class="ico">${pcIcon}</div>
       <div style="min-width:0;flex:1"><div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
       <div class="meta">ID <b>${fmtId(a.id)}</b></div></div></div>
-    <div style="display:flex;justify-content:space-between;align-items:center">${badge}<span class="meta">v${esc(a.version || '-')}${a.ip ? ' · ' + esc(a.ip) : ''}</span></div>
+    <div style="display:flex;justify-content:space-between;align-items:center">${badge}<span class="meta">${a.approved && latest && a.version && verNewer(latest, a.version) ? '<span class="dot-new" title="새 버전 있음"></span>' : ''}v${esc((a.version || '-').replace(/^v/, ''))}${a.ip ? ' · ' + esc(a.ip) : ''}</span></div>
+    ${updHtml}
     <div class="actions">${main}
       <button data-act="rename" data-id="${a.id}" title="이름 변경">✎</button>
       <button class="danger" data-act="delete" data-id="${a.id}" title="삭제">🗑</button></div>
@@ -125,6 +167,10 @@ document.addEventListener('click', async (e) => {
   try {
     if (b.dataset.act === 'connect') {
       window.open('/viewer.html?id=' + encodeURIComponent(a.id), 'sidr_' + a.id);
+    } else if (b.dataset.act === 'update') {
+      await api('/api/agents/' + a.id + '/update', { method: 'POST' });
+      toast(a.name + ' 업데이트를 시작합니다');
+      clearTimeout(timer); pollLoop();
     } else if (b.dataset.act === 'approve') {
       await api('/api/agents/' + a.id, { method: 'POST', body: { approved: true } });
       toast(a.name + ' 승인됨'); loadAgents();

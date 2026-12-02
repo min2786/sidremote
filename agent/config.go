@@ -26,6 +26,7 @@ type Config struct {
 	Quality      string `json:"quality"` // speed | balanced | quality
 	MaxFPS       int    `json:"maxFps"`
 	AutoUpdate   bool   `json:"autoUpdate"`
+	SettingsKey  string `json:"settingsKey,omitempty"`
 }
 
 var (
