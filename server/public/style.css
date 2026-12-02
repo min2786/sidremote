@@ -95,7 +95,10 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px
 table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: var(--radius); overflow: hidden; }
 th, td { text-align: left; padding: 13px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
 th { color: var(--muted); font-weight: 500; font-size: 13px; }
-.form-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; max-width: 460px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 22px; align-items: flex-start; }
+.form-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; flex: 1 1 300px; max-width: 420px; }
+table td:last-child { white-space: nowrap; }
+table td:last-child button { margin-left: 6px; }
 
 /* 모달 */
 .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(4px); display: grid; place-items: center; z-index: 100; padding: 20px; }

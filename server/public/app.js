@@ -192,7 +192,7 @@ async function loadAdmins() {
     const me = $('#who').textContent.replace(' 님', '');
     $('#adminRows').innerHTML = list.map((x) => `<tr><td><b>${esc(x.username)}</b>${x.username === me ? ' <span class="badge on">나</span>' : ''}</td>
       <td>${new Date(x.created).toLocaleDateString('ko-KR')}</td>
-      <td style="text-align:right">${x.username === me ? '' : `<button class="danger" data-del-admin="${esc(x.username)}">삭제</button>`}</td></tr>`).join('');
+      <td style="text-align:right"><button data-reset-admin="${esc(x.username)}">비밀번호 재설정</button>${x.username === me ? '' : `<button class="danger" data-del-admin="${esc(x.username)}">삭제</button>`}</td></tr>`).join('');
   } catch (err) { toast(err.message); }
 }
 document.addEventListener('click', async (e) => {
@@ -200,6 +200,20 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   if (!confirm(b.dataset.delAdmin + ' 계정을 삭제할까요?')) return;
   try { await api('/api/admins/' + encodeURIComponent(b.dataset.delAdmin), { method: 'DELETE' }); loadAdmins(); } catch (err) { toast(err.message); }
+});
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-reset-admin]');
+  if (!b) return;
+  const u = b.dataset.resetAdmin;
+  const pw = prompt(`'${u}' 계정의 새 비밀번호를 입력하세요 (4자 이상)`);
+  if (pw === null) return;
+  if (pw.length < 4) { toast('비밀번호는 4자 이상이어야 합니다'); return; }
+  try {
+    const d = await api('/api/admins/' + encodeURIComponent(u) + '/password', { method: 'POST', body: { password: pw } });
+    if (d.token) { token = d.token; localStorage.setItem('sidr_token', token); }
+    toast(`'${u}' 비밀번호를 변경했습니다`);
+    if (d.isDefault !== undefined && u === $('#who').textContent.replace(' 님', '')) $('#defaultPwBanner').hidden = !d.isDefault;
+  } catch (err) { toast(err.message); }
 });
 $('#pwForm').onsubmit = async (e) => {
   e.preventDefault();

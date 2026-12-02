@@ -149,6 +149,8 @@ export class Hub extends DurableObject {
       if (m && request.method === 'DELETE') return this.deleteAgent(m[1]);
       if (p === '/api/admins' && request.method === 'GET') return this.listAdmins();
       if (p === '/api/admins' && request.method === 'POST') return this.addAdmin(await request.json());
+      m = p.match(/^\/api\/admins\/([^/]+)\/password$/);
+      if (m && request.method === 'POST') return this.resetPassword(user, decodeURIComponent(m[1]), await request.json());
       m = p.match(/^\/api\/admins\/(.+)$/);
       if (m && request.method === 'DELETE') return this.deleteAdmin(user, decodeURIComponent(m[1]));
       if (p === '/api/password' && request.method === 'POST') return this.changePassword(user, await request.json());
@@ -214,6 +216,22 @@ export class Hub extends DurableObject {
     a.tokenVer = (a.tokenVer || 0) + 1;
     await this.ctx.storage.put('admins', admins);
     return json({ ok: true, token: await this.makeToken(user, a.tokenVer) });
+  }
+
+  // 로그인한 관리자가 다른(또는 자기) 계정 비밀번호를 새로 지정
+  async resetPassword(me, username, { password = '' }) {
+    const admins = (await this.ctx.storage.get('admins')) || {};
+    const a = admins[username];
+    if (!a) return json({ error: '없는 계정입니다.' }, 404);
+    if (String(password).length < 4) return json({ error: '비밀번호는 4자 이상이어야 합니다.' }, 400);
+    a.salt = randId(16);
+    a.hash = await pbkdf2(password, a.salt);
+    a.isDefault = username === 'admin' && password === '1111';
+    a.tokenVer = (a.tokenVer || 0) + 1; // 그 계정의 기존 로그인 해제
+    await this.ctx.storage.put('admins', admins);
+    const out = { ok: true, isDefault: a.isDefault };
+    if (username === me) out.token = await this.makeToken(me, a.tokenVer);
+    return json(out);
   }
 
   // ---------- 원격 컴퓨터 ----------
