@@ -28,7 +28,7 @@
 ### 2) 서버 배포 (Cloudflare)
 sidweb 때와 같은 방식입니다.
 1. Cloudflare 대시보드 → **Workers & Pages** → **Create** → **Import a repository** → `min2786/sidremote`
-2. **Root directory(루트 디렉터리)** 를 `server` 로 지정
+2. **Root directory(루트 디렉터리)** 는 비워 두면 됩니다 (저장소 맨 위의 `wrangler.jsonc` 가 `server` 폴더를 배포)
 3. 배포 명령은 기본값(`npx wrangler deploy`) 그대로 → 배포
 4. 주소가 `https://sidremote.min-d85.workers.dev` 로 생깁니다.
    - 다른 주소가 되면 GitHub 저장소 Settings → Secrets and variables → Actions → **Variables** 에

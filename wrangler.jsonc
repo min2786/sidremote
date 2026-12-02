@@ -1,0 +1,16 @@
+{
+  // Cloudflare 가 저장소 최상위에서 빌드할 때 사용하는 설정 (server/ 폴더를 배포)
+  "name": "sidremote",
+  "main": "server/src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./server/public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/ws/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "observability": { "enabled": true }
+}
