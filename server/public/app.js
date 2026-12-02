@@ -272,6 +272,7 @@ token ? showApp() : showLogin();
 const ACT = {
   'login': ['로그인', ''], 'login-fail': ['로그인 실패', 'bad'],
   'session-start': ['원격 접속 시작', 'session'], 'session-end': ['원격 접속 종료', 'session'], 'auth-fail': ['컴퓨터 비밀번호 틀림', 'bad'],
+  'session-stats': ['접속 품질', 'session'],
   'file-upload': ['파일 보냄', 'file'], 'file-download': ['파일 받음', 'file'],
   'reboot': ['다시 시작', 'power'], 'cad': ['Ctrl+Alt+Del', 'power'],
   'agent-register': ['새 컴퓨터 설치', 'manage'], 'agent-approve': ['컴퓨터 승인', 'manage'], 'agent-rename': ['컴퓨터 이름 변경', 'manage'],

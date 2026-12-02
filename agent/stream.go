@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"log"
 	"runtime"
 	"sync"
@@ -32,11 +33,43 @@ const tileSize = 128
 
 // 바이너리 메시지 타입
 const (
-	msgTile   = 1 // [1][x u16][y u16][w u16][h u16][jpeg...]
-	msgEnd    = 2 // [2][frameId u32][tiles u16]
-	msgScreen = 3 // [3][json]
-	msgBatch  = 4 // [4]{[len u32][msg]}... 중계 모드에서 한 화면 분량을 한 번에
+	msgTile    = 1 // [1][x u16][y u16][w u16][h u16][jpeg...]
+	msgEnd     = 2 // [2][frameId u32][tiles u16]
+	msgScreen  = 3 // [3][json]
+	msgBatch   = 4 // [4]{[len u32][msg]}... 중계 모드에서 한 화면 분량을 한 번에
+	msgTilePNG = 5 // msgTile 과 같지만 무손실(PNG) — 멈춘 부분을 선명하게 다시 보낼 때
 )
+
+// 화질 단계 (자동 조절은 이 사이를 오르내림)
+type qLevel struct {
+	q      int  // JPEG 화질
+	half   bool // 해상도 절반
+	fps    int  // 최대 초당 프레임
+	refine bool // 멈춘 부분 무손실로 다시 보내기
+	name   string
+}
+
+// 해상도는 항상 원본 유지. 느린 회선에서는 압축을 강하게 하고 프레임을 줄이되(최저 20fps),
+// 멈춘 부분은 바로 무손실로 다시 보내 글자가 곧 선명해짐
+var qLevels = []qLevel{
+	{30, false, 20, true, "아주 느린 회선"},
+	{42, false, 20, true, "속도"},
+	{55, false, 24, true, "보통"},
+	{70, false, 30, true, "균형"},
+	{80, false, 30, true, "고화질"},
+	{88, false, 60, true, "최고 화질"},
+}
+
+// 수동 선택 → 단계
+func manualLevel(q string) int {
+	switch q {
+	case "speed":
+		return 1
+	case "quality":
+		return 4
+	}
+	return 3
+}
 
 type Streamer struct {
 	s *Session
@@ -51,12 +84,58 @@ type Streamer struct {
 	inflight  atomic.Int32
 	ackCh     chan struct{}
 	lastSendN atomic.Int64
+
+	// 자동 화질: 화면을 보낸 뒤 브라우저가 다 그렸다고 알려 오기까지 걸린 시간으로 회선 상태 판단
+	sentMu   sync.Mutex
+	sentAt   map[uint32]time.Time
+	delayAvg float64 // ms, 지수 이동 평균
+	delayMin float64 // ms, 가장 좋았던 값 (회선 기본 지연)
+	level    int
+
+	// 접속 종료 때 접속 기록에 남길 품질 통계
+	statMu                   sync.Mutex
+	statFrames               int                // 보낸 화면 수
+	statSecs                 map[int64]struct{} // 화면이 움직인(보낸) 초
+	statWorkMs               float64            // 캡처+압축에 쓴 시간 합
+	statDelaySum, statDelayN float64
+	statBytes                int64
+	statLevels               map[int]int
+}
+
+// 접속 기록용 요약: "움직일 때 평균 24fps · 지연 35ms · 캡처·압축 18ms · 1920×1080"
+func (st *Streamer) Summary() string {
+	st.statMu.Lock()
+	defer st.statMu.Unlock()
+	if st.statFrames == 0 {
+		return ""
+	}
+	secs := len(st.statSecs)
+	if secs == 0 {
+		secs = 1
+	}
+	fps := float64(st.statFrames) / float64(secs)
+	work := st.statWorkMs / float64(st.statFrames)
+	delay := 0.0
+	if st.statDelayN > 0 {
+		delay = st.statDelaySum / st.statDelayN
+	}
+	r := st.CurrentRect()
+	most, mostN := 0, -1
+	for lv, n := range st.statLevels {
+		if n > mostN {
+			most, mostN = lv, n
+		}
+	}
+	mbps := float64(st.statBytes) * 8 / 1e6 / float64(secs)
+	return fmt.Sprintf("움직일 때 평균 %.0ffps · 화면 지연 %.0fms · 캡처·압축 %.0fms · %.1fMbps · %d×%d · 주 화질 '%s'",
+		fps, delay, work, mbps, r.W, r.H, qLevels[most].name)
 }
 
 func newStreamer(s *Session) *Streamer {
 	c := getConfig()
 	mons := enumMonitors()
-	st := &Streamer{s: s, mode: "single", quality: c.Quality, ackCh: make(chan struct{}, 4)}
+	st := &Streamer{s: s, mode: "single", quality: c.Quality, ackCh: make(chan struct{}, 4), sentAt: map[uint32]time.Time{}, level: 3,
+		statSecs: map[int64]struct{}{}, statLevels: map[int]int{}}
 	for i, m := range mons {
 		if m.Primary {
 			st.index = i
@@ -72,6 +151,24 @@ func (st *Streamer) Ack(f uint32) {
 	if st.inflight.Add(-1) < 0 {
 		st.inflight.Store(0)
 	}
+	st.sentMu.Lock()
+	if t, ok := st.sentAt[f]; ok {
+		d := float64(time.Since(t).Microseconds()) / 1000
+		delete(st.sentAt, f)
+		if st.delayAvg == 0 {
+			st.delayAvg = d
+		} else {
+			st.delayAvg = st.delayAvg*0.8 + d*0.2
+		}
+		if st.delayMin == 0 || d < st.delayMin {
+			st.delayMin = d
+		}
+		st.statMu.Lock()
+		st.statDelaySum += d
+		st.statDelayN++
+		st.statMu.Unlock()
+	}
+	st.sentMu.Unlock()
 	select {
 	case st.ackCh <- struct{}{}:
 	default:
@@ -89,7 +186,7 @@ func (st *Streamer) SetView(mode string, index int) {
 }
 
 func (st *Streamer) SetQuality(q string) {
-	if q != "speed" && q != "balanced" && q != "quality" {
+	if q != "auto" && q != "speed" && q != "balanced" && q != "quality" {
 		return
 	}
 	st.mu.Lock()
@@ -104,14 +201,40 @@ func (st *Streamer) CurrentRect() Rect {
 	return st.rect
 }
 
-func qualityParams(q string) (jpegQ int, half bool) {
-	switch q {
-	case "speed":
-		return 50, true
-	case "quality":
-		return 88, false
+// 자동 화질 판단 (1초마다)
+//
+//	보낸 화면이 그려지기까지 시간이 기본 지연보다 크게 늘면 → 한 단계 낮춤
+//	계속 여유가 있으면 → 4초마다 한 단계 올림
+func (st *Streamer) adapt(lastChange *time.Time) bool {
+	st.sentMu.Lock()
+	avg, base := st.delayAvg, st.delayMin
+	// 오래된 기록 정리 (응답이 안 온 화면)
+	for id, t := range st.sentAt {
+		if time.Since(t) > 5*time.Second {
+			delete(st.sentAt, id)
+		}
 	}
-	return 70, false
+	st.sentMu.Unlock()
+	if avg == 0 {
+		return false
+	}
+	since := time.Since(*lastChange)
+	switch {
+	case avg > 700 && st.level > 1 && since > 1500*time.Millisecond:
+		st.level -= 2 // 많이 밀리면 두 단계씩 빠르게
+	case (avg > base+180 || avg > 400) && st.level > 0 && since > 1500*time.Millisecond:
+		st.level--
+	case avg < base+60 && st.level < len(qLevels)-1 && since > 4*time.Second:
+		st.level++
+	default:
+		return false
+	}
+	*lastChange = time.Now()
+	// 기본 지연값은 천천히 잊음 (회선이 바뀌는 경우 대비)
+	st.sentMu.Lock()
+	st.delayMin = st.delayMin*0.9 + st.delayAvg*0.1
+	st.sentMu.Unlock()
+	return true
 }
 
 func (st *Streamer) Run() {
@@ -133,6 +256,10 @@ func (st *Streamer) Run() {
 	var frameID uint32
 	enc := newTileEncoder()
 	lastSend := time.Now()
+	lastAdapt, lastLevelChange := time.Now(), time.Now()
+	lastLevelSent := -1
+	lastCursor := ""
+	var ts []tileState // 타일별 상태 (멈춘 부분 선명하게)
 
 	for {
 		select {
@@ -140,7 +267,25 @@ func (st *Streamer) Run() {
 			return
 		default:
 		}
+		st.mu.Lock()
+		quality := st.quality
+		st.mu.Unlock()
+		auto := quality == "auto"
+		if !auto {
+			st.level = manualLevel(quality)
+		} else if time.Since(lastAdapt) > time.Second {
+			lastAdapt = time.Now()
+			st.adapt(&lastLevelChange)
+		}
+		lv := qLevels[st.level]
+		if st.level != lastLevelSent {
+			lastLevelSent = st.level
+			st.s.sendCtl(map[string]any{"t": "qlevel", "level": st.level, "name": lv.name, "auto": auto})
+		}
 		fps := getConfig().MaxFPS
+		if lv.fps < fps {
+			fps = lv.fps
+		}
 		if fps < 5 {
 			fps = 5
 		}
@@ -149,6 +294,12 @@ func (st *Streamer) Run() {
 		}
 		interval := time.Second / time.Duration(fps)
 		t0 := time.Now()
+
+		// 원격 마우스 커서 모양 (글자 입력 I자, 손가락, 크기 조절 등)
+		if c := cursorName(); c != lastCursor {
+			lastCursor = c
+			st.s.sendCtl(map[string]any{"t": "cursor", "c": c})
+		}
 
 		// 흐름 제어: 브라우저가 그리기를 끝낸(ack) 프레임만큼만 앞서 보냄 → 지연 누적 방지
 		if st.inflight.Load() >= 2 {
@@ -174,7 +325,7 @@ func (st *Streamer) Run() {
 			lastEnum = time.Now()
 		}
 		st.mu.Lock()
-		mode, index, quality := st.mode, st.index, st.quality
+		mode, index := st.mode, st.index
 		if index >= len(mons) || index < 0 {
 			index = 0
 			st.index = 0
@@ -188,8 +339,8 @@ func (st *Streamer) Run() {
 		st.rect = rect
 		st.mu.Unlock()
 
-		q, half := qualityParams(quality)
-		sig := fmt.Sprint(rect, mode, index, quality, mons)
+		q, half := lv.q, lv.half
+		sig := fmt.Sprint(rect, mode, index, quality, half, mons)
 		w, h := rect.W, rect.H
 		if half {
 			w, h = w/2, h/2
@@ -217,11 +368,48 @@ func (st *Streamer) Run() {
 			forceAll = true
 		}
 		tiles := diffTiles(pix, stride, prev, w, h, forceAll)
-		if len(tiles) == 0 {
+
+		// 타일 상태: 방금 바뀐 곳은 '흐릿함(lossy)'으로 표시
+		cols := (w + tileSize - 1) / tileSize
+		rows := (h + tileSize - 1) / tileSize
+		if len(ts) != cols*rows {
+			ts = make([]tileState, cols*rows)
+		}
+		now := time.Now()
+		for _, t := range tiles {
+			i := (t.Y/tileSize)*cols + t.X/tileSize
+			ts[i] = tileState{lossy: true, changedAt: now}
+		}
+		// 0.35초 넘게 그대로인 흐릿한 부분은 선명하게(무손실) 다시 보냄 — 한 번에 조금씩
+		var refine []Rect
+		if lv.refine {
+			for i := range ts {
+				if len(refine) >= 24 {
+					break
+				}
+				if ts[i].lossy && now.Sub(ts[i].changedAt) > 350*time.Millisecond {
+					tx, ty := (i%cols)*tileSize, (i/cols)*tileSize
+					refine = append(refine, Rect{tx, ty, min(tileSize, w-tx), min(tileSize, h-ty)})
+					ts[i].lossy = false
+				}
+			}
+		}
+		if len(tiles) == 0 && len(refine) == 0 {
 			sleepRest(t0, interval)
 			continue
 		}
 		out := enc.Encode(pix, stride, tiles, q)
+		// 선명하게 다시 보낼 부분은 저장해 둔 화면(prev)에서 무손실로
+		outR := enc.EncodePNG(prev, w*4, refine)
+		types := make([]byte, 0, len(tiles)+len(refine))
+		for range tiles {
+			types = append(types, msgTile)
+		}
+		for range refine {
+			types = append(types, msgTilePNG)
+		}
+		tiles = append(tiles, refine...)
+		out = append(out, outR...)
 		ok := true
 		relay := !st.s.p2p.Load()
 		var batch []byte
@@ -234,7 +422,7 @@ func (st *Streamer) Run() {
 				continue
 			}
 			m := make([]byte, 9+len(out[i]))
-			m[0] = msgTile
+			m[0] = types[i]
 			binary.LittleEndian.PutUint16(m[1:], uint16(t.X))
 			binary.LittleEndian.PutUint16(m[3:], uint16(t.Y))
 			binary.LittleEndian.PutUint16(m[5:], uint16(t.W))
@@ -274,8 +462,25 @@ func (st *Streamer) Run() {
 		}
 		st.inflight.Add(1)
 		lastSend = time.Now()
+		st.statMu.Lock()
+		st.statFrames++
+		st.statSecs[lastSend.Unix()] = struct{}{}
+		st.statWorkMs += float64(lastSend.Sub(t0).Microseconds()) / 1000
+		for _, o := range out {
+			st.statBytes += int64(len(o))
+		}
+		st.statLevels[st.level]++
+		st.statMu.Unlock()
+		st.sentMu.Lock()
+		st.sentAt[frameID] = lastSend
+		st.sentMu.Unlock()
 		sleepRest(t0, interval)
 	}
+}
+
+type tileState struct {
+	lossy     bool
+	changedAt time.Time
 }
 
 func monList(mons []Monitor, v Rect) []map[string]any {
@@ -363,6 +568,49 @@ func newTileEncoder() *tileEncoder {
 	return &tileEncoder{workers: n, pool: sync.Pool{New: func() any {
 		return image.NewRGBA(image.Rect(0, 0, tileSize, tileSize))
 	}}}
+}
+
+// 무손실(PNG) 인코딩. 사진처럼 복잡해서 너무 커지면 고화질 JPEG 로 대신
+func (e *tileEncoder) EncodePNG(pix []byte, stride int, tiles []Rect) [][]byte {
+	out := make([][]byte, len(tiles))
+	var wg sync.WaitGroup
+	var next atomic.Int32
+	n := min(e.workers, len(tiles))
+	for w := 0; w < n; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			enc := png.Encoder{CompressionLevel: png.BestSpeed}
+			var buf bytes.Buffer
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(tiles) {
+					return
+				}
+				t := tiles[i]
+				img := image.NewRGBA(image.Rect(0, 0, t.W, t.H))
+				for y := 0; y < t.H; y++ {
+					src := pix[(t.Y+y)*stride+t.X*4 : (t.Y+y)*stride+(t.X+t.W)*4]
+					dst := img.Pix[y*img.Stride : y*img.Stride+t.W*4]
+					for x := 0; x < len(src); x += 4 {
+						dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
+					}
+				}
+				buf.Reset()
+				if err := enc.Encode(&buf, img); err != nil {
+					continue
+				}
+				if buf.Len() > 48<<10 {
+					// 사진 같은 영역: 무손실은 너무 큼 → 아주 높은 화질 JPEG
+					buf.Reset()
+					jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95})
+				}
+				out[i] = append([]byte(nil), buf.Bytes()...)
+			}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 func (e *tileEncoder) Encode(pix []byte, stride int, tiles []Rect, q int) [][]byte {

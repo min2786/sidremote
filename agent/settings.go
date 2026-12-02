@@ -156,7 +156,10 @@ func (a *App) startSettingsServer() (string, error) {
 			if hash != "" {
 				c.PasswordHash = hash
 			}
-			if q := str("quality"); q == "speed" || q == "balanced" || q == "quality" {
+			if q := str("quality"); q == "auto" || q == "speed" || q == "balanced" || q == "quality" {
+				if q != c.Quality {
+					c.QualityPicked = true
+				}
 				c.Quality = q
 			}
 			if f, ok := b["maxFps"].(float64); ok && f >= 5 && f <= 60 {

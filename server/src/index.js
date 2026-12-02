@@ -76,6 +76,7 @@ export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.loginFails = new Map(); // ip → {n, until}
+    this.recentViewers = new Map(); // sid → {user, ip} (접속 종료 직후 기록용)
     // 에이전트 keepalive 는 DO 를 깨우지 않고 자동 응답
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
     this.sql = ctx.storage.sql;
@@ -129,6 +130,36 @@ export class Hub extends DurableObject {
     const h = request.headers.get('Authorization') || '';
     const t = h.startsWith('Bearer ') ? h.slice(7) : new URL(request.url).searchParams.get('token');
     return this.verifyToken(t);
+  }
+
+  // ---------- STUN/TURN 서버 ----------
+  // Cloudflare TURN 키가 설정돼 있으면 짧게 쓰는 TURN 인증 정보를 발급 (12시간 동안 재사용)
+  // → 회사 방화벽 등으로 직접 연결이 안 될 때도 UDP 중계로 빠르게 연결
+  async iceServers() {
+    const stun = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+    const keyId = this.env.TURN_KEY_ID, token = this.env.TURN_KEY_API_TOKEN;
+    if (!keyId || !token) return { iceServers: stun, turn: false };
+    if (this.iceCache && this.iceCache.exp > Date.now()) return this.iceCache.value;
+    try {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: 86400 }),
+      });
+      if (!r.ok) throw new Error('TURN ' + r.status);
+      const d = await r.json();
+      // 브라우저가 막는 53번 포트 주소는 빼서 연결 대기 시간을 줄임
+      const servers = (d.iceServers || []).map((sv) => ({
+        ...sv,
+        urls: (Array.isArray(sv.urls) ? sv.urls : [sv.urls]).filter((u) => !/:53(\?|$)/.test(u)),
+      })).filter((sv) => sv.urls.length);
+      const value = { iceServers: servers.length ? servers : stun, turn: servers.length > 0 };
+      this.iceCache = { value, exp: Date.now() + 12 * 3600 * 1000 };
+      return value;
+    } catch (e) {
+      console.log('TURN 발급 실패', e);
+      return { iceServers: stun, turn: false };
+    }
   }
 
   // ---------- 접속 기록 (감사 로그) ----------
@@ -208,6 +239,7 @@ export class Hub extends DurableObject {
       }
       if (p === '/api/agents' && request.method === 'GET') return this.listAgents();
       if (p === '/api/audit' && request.method === 'GET') return this.listAudit(url);
+      if (p === '/api/ice' && request.method === 'GET') return json(await this.iceServers());
       this.reqUser = user;
       this.reqIp = request.headers.get('CF-Connecting-IP') || '';
       let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})\/update$/);
@@ -467,7 +499,7 @@ export class Hub extends DurableObject {
         }
         if (!m.sid) return;
         const v = this.ctx.getWebSockets('viewer:' + m.sid)[0];
-        const va = v ? v.deserializeAttachment() : null;
+        const va = v ? v.deserializeAttachment() : this.recentViewers.get(m.sid) || null;
         if (m.t === 'audit') {
           await this.audit({ user: va?.user || '', action: String(m.action || '').slice(0, 30), agent: att.id, detail: m.detail, ip: va?.ip || '' });
           return;
@@ -521,6 +553,8 @@ export class Hub extends DurableObject {
     const att = ws.deserializeAttachment();
     if (!att) return;
     if (att.kind === 'viewer') {
+      this.recentViewers.set(att.sid, { user: att.user, ip: att.ip });
+      setTimeout(() => this.recentViewers.delete(att.sid), 60000);
       const agentWs = this.agentSocket(att.agentId);
       if (agentWs) agentWs.send(JSON.stringify({ t: 'close', sid: att.sid }));
       if (att.authedAt) {

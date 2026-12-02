@@ -61,8 +61,10 @@ function updateChip() {
   const t = transport, short = document.body.classList.contains('fs');
   const c = $('#chipMode');
   c.className = 'chip ' + t;
-  c.textContent = t === 'p2p' ? (short ? '● P2P' : '● 직접 연결(P2P)') : t === 'relay' ? (short ? '● 중계' : '● 서버 중계') : '연결 중';
-  c.title = t === 'p2p' ? '두 컴퓨터가 직접 연결되어 가장 빠릅니다' : t === 'relay' ? '네트워크 환경 때문에 서버를 거쳐 전송 중입니다' : '';
+  const p2pLabel = viaTurn ? (short ? '● TURN' : '● 빠른 중계(TURN)') : (short ? '● P2P' : '● 직접 연결(P2P)');
+  c.textContent = t === 'p2p' ? p2pLabel : t === 'relay' ? (short ? '● 중계' : '● 서버 중계') : '연결 중';
+  c.title = t === 'p2p' ? (viaTurn ? '방화벽 때문에 Cloudflare TURN 을 거치지만 UDP 라 빠릅니다' : '두 컴퓨터가 직접 연결되어 가장 빠릅니다')
+    : t === 'relay' ? '네트워크 환경 때문에 서버를 거쳐 전송 중입니다' : '';
 }
 
 function connect() {
@@ -137,6 +139,13 @@ function onMessage(m) {
     case 'pong':
       rtt = performance.now() - m.n;
       break;
+    case 'cursor':
+      canvas.style.cursor = /^[a-z-]+$/.test(m.c || '') ? m.c : 'default';
+      break;
+    case 'qlevel':
+      qLevelName = m.name || '';
+      qAuto = !!m.auto;
+      break;
     case 'toast':
       toast(m.text);
       break;
@@ -148,9 +157,15 @@ function onMessage(m) {
 
 // ---------- WebRTC ----------
 let relayTimer;
+let iceCfg = null;
 async function startRTC() {
   try {
-    pc = new RTCPeerConnection({ iceServers: ICE });
+    // 서버에서 STUN/TURN 정보 받기 (TURN 이 있으면 방화벽 뒤에서도 UDP 중계)
+    if (!iceCfg) {
+      try { iceCfg = await (await fetch('/api/ice', { headers: { Authorization: 'Bearer ' + token } })).json(); } catch {}
+      if (!iceCfg || !iceCfg.iceServers) iceCfg = { iceServers: ICE, turn: false };
+    }
+    pc = new RTCPeerConnection({ iceServers: iceCfg.iceServers });
     dcVideo = pc.createDataChannel('video', { ordered: true });
     dcVideo.binaryType = 'arraybuffer';
     dcCtl = pc.createDataChannel('ctl', { ordered: true });
@@ -159,7 +174,7 @@ async function startRTC() {
     dcFile.bufferedAmountLowThreshold = 1 << 20;
     dcFile.onmessage = (e) => onFileMsg(e.data);
     dcVideo.onmessage = (e) => { if (transport === 'p2p') onVideo(e.data); };
-    dcVideo.onopen = () => { clearTimeout(relayTimer); setTransport('p2p'); afterConnected(); };
+    dcVideo.onopen = () => { clearTimeout(relayTimer); setTransport('p2p'); afterConnected(); checkRoute(); };
     dcCtl.onmessage = (e) => onMessage(JSON.parse(e.data));
     pc.onicecandidate = (e) => { if (e.candidate) wsSend({ t: 'ice', cand: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
@@ -169,12 +184,28 @@ async function startRTC() {
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    wsSend({ t: 'offer', sdp: pc.localDescription });
-    relayTimer = setTimeout(() => { if (transport !== 'p2p') useRelay(); }, 6000);
+    wsSend({ t: 'offer', sdp: pc.localDescription, ice: iceCfg.iceServers });
+    // TURN 이 있으면 조금 더 기다림 (중계 경로를 찾는 시간)
+    relayTimer = setTimeout(() => { if (transport !== 'p2p') useRelay(); }, iceCfg.turn ? 9000 : 6000);
   } catch (e) {
     useRelay();
   }
 }
+// 직접 연결인지, TURN 중계를 거치는지 확인해서 표시
+let viaTurn = false;
+async function checkRoute() {
+  try {
+    const stats = await pc.getStats();
+    let pair = null;
+    stats.forEach((r) => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+    if (!pair) stats.forEach((r) => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+    if (!pair) return;
+    const l = stats.get(pair.localCandidateId), rr = stats.get(pair.remoteCandidateId);
+    viaTurn = (l && l.candidateType === 'relay') || (rr && rr.candidateType === 'relay');
+    updateChip();
+  } catch {}
+}
+
 function useRelay() {
   if (transport === 'relay') return;
   setTransport('relay');
@@ -189,14 +220,14 @@ function afterConnected() {
   connectedOnce = true;
   const saved = JSON.parse(localStorage.getItem('sidr_view_' + agentId) || 'null');
   if (saved) send({ t: 'view', mode: saved.mode, index: saved.index });
-  const q = localStorage.getItem('sidr_quality');
-  if (q) send({ t: 'quality', quality: q });
+  send({ t: 'quality', quality: localStorage.getItem('sidr_quality') || 'auto' });
 }
 
 // ---------- 화면 그리기 ----------
 let pending = [];
 let chain = Promise.resolve();
 let frames = 0, bytes = 0, rtt = 0;
+let qLevelName = '', qAuto = false;
 
 function onVideo(buf) {
   const dv = new DataView(buf);
@@ -212,9 +243,10 @@ function onVideo(buf) {
     return;
   }
   bytes += buf.byteLength;
-  if (type === 1) {
+  if (type === 1 || type === 5) {
+    // 1: 빠른 JPEG, 5: 멈춘 부분을 선명하게 다시 보낸 무손실 조각
     const x = dv.getUint16(1, true), y = dv.getUint16(3, true);
-    const blob = new Blob([new Uint8Array(buf, 9)], { type: 'image/jpeg' });
+    const blob = new Blob([new Uint8Array(buf, 9)], { type: type === 5 ? 'image/png' : 'image/jpeg' });
     pending.push(createImageBitmap(blob).then((bm) => ({ x, y, bm }), () => null));
   } else if (type === 2) {
     const id = dv.getUint32(1, true);
@@ -454,7 +486,7 @@ setInterval(() => {
   send({ t: 'ping', n: performance.now() });
   const kbps = Math.round((bytes * 8) / 1000 / 2);
   const rate = kbps > 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' kbps';
-  $('#chipStats').textContent = `${Math.round(frames / 2)} fps · ${Math.round(rtt)} ms · ${rate}`;
+  $('#chipStats').textContent = `${Math.round(frames / 2)} fps · ${Math.round(rtt)} ms · ${rate}${qAuto && qLevelName ? ' · 자동: ' + qLevelName : ''}`;
   $('#chipStats').title = `화면 ${canvas.width}×${canvas.height} · 초당 화면 갱신 · 왕복 지연 · 전송량`;
   frames = 0; bytes = 0;
 }, 2000);

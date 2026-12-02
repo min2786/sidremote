@@ -39,6 +39,7 @@ type ctlMsg struct {
 	Text     string                     `json:"text,omitempty"`
 	N        float64                    `json:"n,omitempty"`
 	Force    bool                       `json:"force,omitempty"`
+	Ice      []webrtc.ICEServer         `json:"ice,omitempty"` // 브라우저가 받아 온 STUN/TURN 서버
 }
 
 type Session struct {
@@ -141,6 +142,11 @@ func (s *Session) Close() {
 		close(s.closed)
 		s.input.ReleaseAll()
 		s.xfer.Close()
+		if s.streamer != nil {
+			if sum := s.streamer.Summary(); sum != "" {
+				s.audit("session-stats", sum+" · "+s.Transport())
+			}
+		}
 		s.mu.Lock()
 		if s.pc != nil {
 			s.pc.Close()
@@ -180,7 +186,7 @@ func (s *Session) HandleMessage(data []byte) {
 	}
 	switch m.T {
 	case "offer":
-		s.handleOffer(m.SDP)
+		s.handleOffer(m.SDP, m.Ice)
 	case "ice":
 		s.handleICE(m.Cand)
 	case "relay":
@@ -309,11 +315,15 @@ var iceServers = []webrtc.ICEServer{
 	{URLs: []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}},
 }
 
-func (s *Session) handleOffer(sdp *webrtc.SessionDescription) {
+func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICEServer) {
 	if sdp == nil {
 		return
 	}
-	pc, err := rtcAPI.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	servers := iceServers
+	if len(ice) > 0 {
+		servers = ice // 서버가 발급한 TURN 중계 포함 → 방화벽 뒤에서도 UDP 로 연결
+	}
+	pc, err := rtcAPI.NewPeerConnection(webrtc.Configuration{ICEServers: servers})
 	if err != nil {
 		log.Printf("pc: %v", err)
 		return

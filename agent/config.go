@@ -30,6 +30,7 @@ type Config struct {
 	MaxFPS          int    `json:"maxFps"`
 	AutoUpdate      bool   `json:"autoUpdate"` // 더 이상 쓰지 않음 (v1.1.0부터 자동 설치 안 함)
 	NotifiedVersion string `json:"notifiedVersion,omitempty"`
+	QualityPicked   bool   `json:"qualityPicked,omitempty"`
 	SettingsKey     string `json:"settingsKey,omitempty"`
 }
 
@@ -112,8 +113,9 @@ func loadConfig() {
 		cfg.Name = h
 		changed = true
 	}
-	if cfg.Quality == "" {
-		cfg.Quality = "balanced"
+	// 기본 화질은 '자동' (v1.2.0 이전의 기본값 '균형'도 자동으로 바꿈)
+	if cfg.Quality == "" || (cfg.Quality == "balanced" && !cfg.QualityPicked) {
+		cfg.Quality = "auto"
 	}
 	if cfg.MaxFPS <= 0 {
 		cfg.MaxFPS = 30

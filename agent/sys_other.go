@@ -36,8 +36,20 @@ func (c *fakeCapturer) Grab(r Rect) ([]byte, int, error) {
 		c.buf = make([]byte, need)
 	}
 	stride := r.W * 4
-	// 배경 그라데이션 + 움직이는 상자
+	// 배경 그라데이션 + 움직이는 상자 (SIDREMOTE_FAKE=heavy: 화면 전체가 계속 바뀜 — 동영상 흉내)
 	pos := int(time.Since(c.t0).Milliseconds()/8) % 2560
+	if os.Getenv("SIDREMOTE_FAKE") == "heavy" {
+		ph := int(time.Since(c.t0).Milliseconds() / 30)
+		for y := 0; y < r.H; y++ {
+			row := c.buf[y*stride:]
+			for x := 0; x < r.W; x++ {
+				i := x * 4
+				v := (x + r.X) ^ (y + ph)
+				row[i], row[i+1], row[i+2], row[i+3] = byte(v*3+ph), byte(v>>1+y), byte(x/5+ph*2), 255
+			}
+		}
+		return c.buf, stride, nil
+	}
 	for y := 0; y < r.H; y++ {
 		row := c.buf[y*stride:]
 		for x := 0; x < r.W; x++ {
@@ -115,3 +127,5 @@ func watchService(ctx context.Context, quit func()) {}
 func installFull() error                            { return errors.New("윈도우 전용") }
 
 func overlayNotify(text string, seconds int) { log.Printf("notice: %s", text) }
+
+func cursorName() string { return "default" }
