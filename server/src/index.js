@@ -138,7 +138,7 @@ export class Hub extends DurableObject {
   async iceServers() {
     const stun = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
     const keyId = this.env.TURN_KEY_ID, token = this.env.TURN_KEY_API_TOKEN;
-    if (!keyId || !token) return { iceServers: stun, turn: false };
+    if (!keyId || !token) return { iceServers: stun, turn: false, why: !keyId && !token ? 'TURN 키 2개가 모두 없음' : !keyId ? 'TURN_KEY_ID 없음' : 'TURN_KEY_API_TOKEN 없음' };
     if (this.iceCache && this.iceCache.exp > Date.now()) return this.iceCache.value;
     try {
       const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
@@ -146,7 +146,7 @@ export class Hub extends DurableObject {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ttl: 86400 }),
       });
-      if (!r.ok) throw new Error('TURN ' + r.status);
+      if (!r.ok) throw new Error('Cloudflare 가 TURN 발급 거절 (' + r.status + (r.status === 401 || r.status === 403 ? ' · API Token 이 틀림' : r.status === 404 ? ' · TURN_KEY_ID 가 틀림' : '') + ')');
       const d = await r.json();
       // 브라우저가 막는 53번 포트 주소는 빼서 연결 대기 시간을 줄임
       const servers = (d.iceServers || []).map((sv) => ({
@@ -158,7 +158,7 @@ export class Hub extends DurableObject {
       return value;
     } catch (e) {
       console.log('TURN 발급 실패', e);
-      return { iceServers: stun, turn: false };
+      return { iceServers: stun, turn: false, why: String(e && e.message || e) };
     }
   }
 
