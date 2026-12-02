@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -63,23 +67,47 @@ func (a *App) startSettingsServer() (string, error) {
 			http.Error(w, "forbidden", 403)
 			return
 		}
-		c := getConfig()
-		var sess []map[string]any
-		for _, s := range a.hub.Sessions() {
-			if !s.authed.Load() {
-				continue
-			}
-			sess = append(sess, map[string]any{"user": s.user, "since": s.started.Format("15:04:05"), "transport": s.Transport()})
+		writeJSON(w, a.stateSnapshot())
+	})
+	// SSE: 상태가 바뀔 때마다 화면으로 바로 밀어줌 (업데이트 진행, 연결 상태, 접속자 등)
+	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			http.Error(w, "forbidden", 403)
+			return
 		}
-		lastErr, _ := a.hub.lastErr.Load().(string)
-		upd := a.UpdateState()
-		writeJSON(w, map[string]any{
-			"version": Version, "agentId": c.AgentID, "name": c.Name, "serverUrl": c.ServerURL,
-			"connected": a.hub.connected.Load(), "approved": a.hub.approved.Load(), "lastError": lastErr,
-			"hasPassword": c.PasswordHash != "", "quality": c.Quality, "maxFps": c.MaxFPS,
-			"autostart": autostartEnabled(), "sessions": sess, "update": upd, "latest": a.UpdateAvailable(), "mode": runMode(),
-			"updateRequired": a.hub.updateRequired.Load(), "minVersion": a.hub.MinVersion(),
-		})
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "stream unsupported", 500)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "text/event-stream; charset=utf-8")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Connection", "keep-alive")
+		// 연결이 끊기면(업데이트로 다시 시작 등) 브라우저가 0.7초 뒤 자동으로 다시 연결
+		io.WriteString(w, "retry: 700\n\n")
+		var last []byte
+		heartbeat := time.NewTicker(15 * time.Second)
+		defer heartbeat.Stop()
+		for {
+			wait := stateWait()
+			b, _ := json.Marshal(a.stateSnapshot())
+			if !bytes.Equal(b, last) {
+				last = b
+				fmt.Fprintf(w, "event: state\ndata: %s\n\n", b)
+				fl.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-wait:
+				time.Sleep(50 * time.Millisecond) // 잇따른 변화는 한 번에
+			case <-heartbeat.C:
+				io.WriteString(w, ": ping\n\n")
+				fl.Flush()
+			case <-time.After(3 * time.Second): // 알림이 없는 변화(서버 연결 등)도 놓치지 않게
+			}
+		}
 	})
 	post := func(path string, fn func(w http.ResponseWriter, body map[string]any)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +201,45 @@ func (a *App) startSettingsServer() (string, error) {
 	})
 
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	a.onShutdown = func() { srv.Close() } // 다시 시작 전에 SSE 연결을 닫아 화면이 바로 알아채게
 	go srv.Serve(ln)
 	return "http://" + ln.Addr().String() + "/?k=" + key, nil
+}
+
+func (a *App) stateSnapshot() map[string]any {
+	c := getConfig()
+	sess := []map[string]any{}
+	for _, s := range a.hub.Sessions() {
+		if !s.authed.Load() {
+			continue
+		}
+		sess = append(sess, map[string]any{"user": s.user, "since": s.started.Format("15:04:05"), "transport": s.Transport()})
+	}
+	lastErr, _ := a.hub.lastErr.Load().(string)
+	return map[string]any{
+		"version": Version, "agentId": c.AgentID, "name": c.Name, "serverUrl": c.ServerURL,
+		"connected": a.hub.connected.Load(), "approved": a.hub.approved.Load(), "lastError": lastErr,
+		"hasPassword": c.PasswordHash != "", "quality": c.Quality, "maxFps": c.MaxFPS,
+		"autostart": autostartEnabled(), "sessions": sess, "update": a.UpdateState(), "latest": a.UpdateAvailable(), "mode": runMode(),
+		"updateRequired": a.hub.updateRequired.Load(), "minVersion": a.hub.MinVersion(),
+	}
+}
+
+// ---- 상태 변화 알림 (SSE 로 화면에 바로 전달) ----
+var (
+	stateMu sync.Mutex
+	stateCh = make(chan struct{})
+)
+
+func stateChanged() {
+	stateMu.Lock()
+	close(stateCh)
+	stateCh = make(chan struct{})
+	stateMu.Unlock()
+}
+
+func stateWait() <-chan struct{} {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	return stateCh
 }

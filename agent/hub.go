@@ -98,9 +98,11 @@ func (h *Hub) Run(ctx context.Context) {
 		h.conn = conn
 		h.mu.Unlock()
 		h.connected.Store(true)
+		stateChanged()
 		log.Printf("hub connected")
 		h.readLoop(conn)
 		h.connected.Store(false)
+		stateChanged()
 		h.mu.Lock()
 		h.conn = nil
 		h.mu.Unlock()
@@ -172,6 +174,7 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 		switch m.T {
 		case "status":
 			h.approved.Store(m.Approved)
+			stateChanged()
 			was := h.updateRequired.Swap(m.UpdReq)
 			h.minVersion.Store(m.MinVer)
 			if m.UpdReq && !was {

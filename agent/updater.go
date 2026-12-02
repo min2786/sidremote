@@ -103,6 +103,7 @@ func (a *App) UpdateState() UpdateState {
 
 func (a *App) setUpd(s UpdateState) {
 	a.updState.Store(s)
+	stateChanged()
 	if s.Phase != "downloading" {
 		log.Printf("update: %s %s %s", s.Phase, s.Version, s.Message)
 	}

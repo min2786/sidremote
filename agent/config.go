@@ -147,7 +147,9 @@ func getConfig() Config {
 
 func updateConfig(fn func(c *Config)) error {
 	cfgMu.Lock()
-	defer cfgMu.Unlock()
 	fn(&cfg)
-	return saveConfigLocked()
+	err := saveConfigLocked()
+	cfgMu.Unlock()
+	stateChanged()
+	return err
 }

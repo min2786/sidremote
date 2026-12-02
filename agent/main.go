@@ -32,15 +32,17 @@ type App struct {
 	hub         *Hub
 	settingsURL string
 
-	updMu     sync.Mutex
-	updState  atomic.Value // UpdateState
-	latestVer atomic.Value // string
+	updMu      sync.Mutex
+	updState   atomic.Value // UpdateState
+	onShutdown func()
+	latestVer  atomic.Value // string
 }
 
 var sessionsChanged = make(chan struct{}, 1)
 var appHub *Hub
 
 func notifySessionsChanged() {
+	stateChanged()
 	select {
 	case sessionsChanged <- struct{}{}:
 	default:
@@ -168,6 +170,9 @@ func (a *App) Quit() {
 
 func (a *App) Restart(exe string) {
 	a.DisconnectAll()
+	if a.onShutdown != nil {
+		a.onShutdown()
+	}
 	if machineMode {
 		// 서비스에 다시 시작 요청 → 서비스가 새 실행 파일로 다시 뜨고 작업 프로세스도 새로 띄움
 		if err := ipcCall("/restart"); err != nil {
