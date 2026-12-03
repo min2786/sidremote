@@ -71,6 +71,17 @@ func clientAPI(method, path string) (*clientState, error) {
 func runTrayClient(openSettings bool) {
 	name, _ := windows.UTF16PtrFromString(`Local\SIDRemoteTray`)
 	h, err := windows.CreateMutex(nil, false, name)
+	// 업데이트 후 다시 뜬 경우: 이전 트레이가 끝날 때까지 잠깐 기다림
+	if err != nil && os.Getenv("SIDREMOTE_TRAY_RELAUNCH") == "1" {
+		for i := 0; i < 30 && err != nil; i++ {
+			if h != 0 {
+				windows.CloseHandle(h)
+			}
+			time.Sleep(200 * time.Millisecond)
+			h, err = windows.CreateMutex(nil, false, name)
+		}
+	}
+	os.Unsetenv("SIDREMOTE_TRAY_RELAUNCH")
 	if err != nil {
 		// 이미 떠 있음 → 설정 화면만 열기
 		if u := readSettingsURL(); u != "" {
@@ -123,6 +134,7 @@ func runTrayClient(openSettings bool) {
 			// 서비스가 새 버전으로 업데이트됨 → 트레이 아이콘도 새 실행 파일로 다시 띄움
 			if st.Version != Version && Version != "dev" && newerThan(st.Version, Version) {
 				exe, _ := os.Executable()
+				os.Setenv("SIDREMOTE_TRAY_RELAUNCH", "1")
 				if err := startDetached(exe, "--tray"); err == nil {
 					systray.Quit()
 					os.Exit(0)
