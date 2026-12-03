@@ -75,13 +75,17 @@
       <select id="afAgent"><option value="">모든 컴퓨터</option></select>
       <select id="afUser"><option value="">모든 관리자</option></select>
       <span style="flex:1"></span>
+      <label class="af-size">한 페이지에 <select id="afSize"><option>10</option><option selected>30</option><option>50</option><option>100</option></select> 개</label>
       <button id="afCsv">⬇ CSV 내보내기</button>
     </div>
     <table class="audit">
       <thead><tr><th style="width:150px">시간</th><th style="width:110px">관리자</th><th style="width:170px">컴퓨터</th><th>내용</th><th style="width:130px">IP</th></tr></thead>
       <tbody id="auditRows"></tbody>
     </table>
-    <div style="text-align:center;margin-top:14px"><button id="afMore" hidden>더 보기</button></div>
+    <div class="pager" id="afPager" hidden>
+      <span class="pinfo" id="afInfo"></span>
+      <span class="pbtns" id="afPages"></span>
+    </div>
   </main>
 
   <main class="page" id="tab-admins" hidden>

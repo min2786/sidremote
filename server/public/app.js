@@ -314,19 +314,49 @@ function auditRow(r) {
   return `<tr><td class="t">${fmtTime(r.ts)}</td><td>${esc(r.user || '-')}</td><td>${esc(r.agent_name || (r.agent ? fmtId(r.agent) : '-'))}</td>
     <td><span class="act ${cls}">${esc(label)}</span><span class="det">${esc(r.detail || '')}</span></td><td class="ip">${esc(r.ip || '')}</td></tr>`;
 }
-async function loadAudit(more = false) {
+let auditPage = 1, auditTotal = 0;
+const afSize = $('#afSize');
+try { const v = localStorage.getItem('sidr_audit_size'); if (['10', '30', '50', '100'].includes(v)) afSize.value = v; } catch {}
+function pageSize() { return Number(afSize.value) || 30; }
+async function loadAudit(page = 1) {
   try {
-    const extra = { limit: 100 };
-    if (more && auditRows.length) extra.before = auditRows[auditRows.length - 1].id;
-    const rows = await api(auditQuery(extra));
-    auditRows = more ? auditRows.concat(rows) : rows;
+    const size = pageSize();
+    const res = await api(auditQuery({ limit: size, offset: (page - 1) * size, paged: 1 }));
+    auditRows = res.rows || [];
+    auditTotal = res.total || 0;
+    const last = Math.max(1, Math.ceil(auditTotal / size));
+    if (page > last && auditTotal) return loadAudit(last);
+    auditPage = page;
     $('#auditRows').innerHTML = auditRows.length ? auditRows.map(auditRow).join('')
       : '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:40px">기록이 없습니다</td></tr>';
-    $('#afMore').hidden = rows.length < 100;
+    renderPager(last, size);
   } catch (err) { toast(err.message); }
 }
-['#afRange', '#afKind', '#afAgent', '#afUser'].forEach((id) => ($(id).onchange = () => loadAudit()));
-$('#afMore').onclick = () => loadAudit(true);
+function renderPager(last, size) {
+  $('#afPager').hidden = auditTotal === 0;
+  const from = (auditPage - 1) * size + 1, to = Math.min(auditPage * size, auditTotal);
+  $('#afInfo').textContent = `총 ${auditTotal.toLocaleString()}건 · ${from.toLocaleString()}–${to.toLocaleString()}`;
+  // 1 … 4 5 [6] 7 8 … 20
+  const nums = new Set([1, last]);
+  for (let i = auditPage - 2; i <= auditPage + 2; i++) if (i >= 1 && i <= last) nums.add(i);
+  const list = [...nums].sort((a, b) => a - b);
+  let html = `<button data-p="${auditPage - 1}" ${auditPage <= 1 ? 'disabled' : ''} title="이전">‹</button>`;
+  let prev = 0;
+  for (const n of list) {
+    if (n - prev > 1) html += '<span class="gap">…</span>';
+    html += `<button data-p="${n}" class="${n === auditPage ? 'on' : ''}">${n}</button>`;
+    prev = n;
+  }
+  html += `<button data-p="${auditPage + 1}" ${auditPage >= last ? 'disabled' : ''} title="다음">›</button>`;
+  $('#afPages').innerHTML = html;
+}
+$('#afPages').onclick = (e) => {
+  const b = e.target.closest('button[data-p]');
+  if (!b || b.disabled || b.classList.contains('on')) return;
+  loadAudit(Number(b.dataset.p)).then(() => $('#tab-audit table.audit').scrollIntoView({ block: 'start', behavior: 'smooth' }));
+};
+afSize.onchange = () => { try { localStorage.setItem('sidr_audit_size', afSize.value); } catch {} loadAudit(1); };
+['#afRange', '#afKind', '#afAgent', '#afUser'].forEach((id) => ($(id).onchange = () => loadAudit(1)));
 $('#afCsv').onclick = async () => {
   try {
     const rows = await api(auditQuery({ limit: 5000 }));

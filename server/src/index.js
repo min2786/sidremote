@@ -195,8 +195,14 @@ export class Hub extends DurableObject {
       const acts = q.get('action').split(',');
       where.push(`action IN (${acts.map(() => '?').join(',')})`); args.push(...acts);
     }
-    const sql = `SELECT * FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
-    return json(this.sql.exec(sql, ...args, limit).toArray());
+    const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    if (q.get('paged')) { // 페이지 단위: { rows, total }
+      const offset = Math.max(parseInt(q.get('offset')) || 0, 0);
+      const total = this.sql.exec(`SELECT COUNT(*) AS n FROM audit ${w}`, ...args).one().n;
+      const rows = this.sql.exec(`SELECT * FROM audit ${w} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, limit, offset).toArray();
+      return json({ rows, total });
+    }
+    return json(this.sql.exec(`SELECT * FROM audit ${w} ORDER BY id DESC LIMIT ?`, ...args, limit).toArray());
   }
 
   // ---------- 상태 ----------
