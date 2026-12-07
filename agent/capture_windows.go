@@ -142,15 +142,6 @@ func (c *gdiCapturer) release() {
 
 func (c *gdiCapturer) Close() { c.release() }
 
-// 잠금화면/UAC 등으로 입력 데스크톱이 바뀌면 따라감
-func attachInputDesktop() {
-	h, _, _ := pOpenInputDesktop.Call(0, 0, 0x10000000) // GENERIC_ALL
-	if h != 0 {
-		pSetThreadDesktop.Call(h)
-		pCloseDesktop.Call(h)
-	}
-}
-
 func (c *gdiCapturer) Grab(r Rect) ([]byte, int, error) {
 	if r.W <= 0 || r.H <= 0 {
 		return nil, 0, errors.New("empty rect")

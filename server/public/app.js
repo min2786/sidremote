@@ -107,14 +107,21 @@ async function loadAgents() {
   }
   render();
 }
-// 업데이트 진행 중인 컴퓨터가 있으면 1초마다, 평소엔 4초마다 갱신
+// 업데이트 진행 중인 컴퓨터가 있으면 1초마다, 평소엔 4초마다 갱신 (탭이 안 보일 땐 쉼)
 function pollLoop() {
+  clearTimeout(timer);
+  if (document.hidden) return;
   loadAgents().finally(() => {
     if (!token) return;
     const busy = agents.some((a) => a.update && PH[a.update.phase]);
+    clearTimeout(timer);
     timer = setTimeout(pollLoop, busy ? 1000 : 4000);
   });
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && token) pollLoop(); });
+
+// 내용이 바뀌었을 때만 다시 그림 (4초마다 깜빡이거나 마우스 올린 상태가 풀리지 않게)
+function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
 
 function render() {
   const q = $('#search').value.trim().toLowerCase();
@@ -122,10 +129,10 @@ function render() {
   const pending = list.filter((a) => !a.approved);
   const ok = list.filter((a) => a.approved);
 
-  $('#pending').innerHTML = pending.length ? `<div class="section-title">승인 대기 (${pending.length}) — 새로 설치된 컴퓨터입니다. 우리 회사 컴퓨터가 맞는지 확인 후 승인하세요.</div>
-    <div class="grid" style="margin-bottom:10px">${pending.map(card).join('')}</div><div class="section-title">등록된 컴퓨터</div>` : '';
-  $('#pcGrid').innerHTML = ok.length ? ok.map(card).join('') :
-    `<div class="empty" style="grid-column:1/-1">아직 등록된 컴퓨터가 없습니다.<br>원격 제어할 컴퓨터에 <b>SID Remote</b> 프로그램을 설치하면 여기에 나타납니다.</div>`;
+  setHTML($('#pending'), pending.length ? `<div class="section-title">승인 대기 (${pending.length}) — 새로 설치된 컴퓨터입니다. 우리 회사 컴퓨터가 맞는지 확인 후 승인하세요.</div>
+    <div class="grid" style="margin-bottom:10px">${pending.map(card).join('')}</div><div class="section-title">등록된 컴퓨터</div>` : '');
+  setHTML($('#pcGrid'), ok.length ? ok.map(card).join('') :
+    `<div class="empty" style="grid-column:1/-1">아직 등록된 컴퓨터가 없습니다.<br>원격 제어할 컴퓨터에 <b>SID Remote</b> 프로그램을 설치하면 여기에 나타납니다.</div>`);
 }
 
 function card(a) {

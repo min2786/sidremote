@@ -81,10 +81,9 @@ type Streamer struct {
 	quality string
 	rect    Rect
 
-	full      atomic.Bool
-	inflight  atomic.Int32
-	ackCh     chan struct{}
-	lastSendN atomic.Int64
+	full     atomic.Bool
+	inflight atomic.Int32
+	ackCh    chan struct{}
 
 	// 자동 화질: 화면을 보낸 뒤 브라우저가 다 그렸다고 알려 오기까지 걸린 시간으로 회선 상태 판단
 	sentMu   sync.Mutex
@@ -121,10 +120,6 @@ type Streamer struct {
 func (st *Streamer) Summary() string {
 	st.statMu.Lock()
 	defer st.statMu.Unlock()
-	if st.videoUsed && st.vStatN > 0 {
-		return fmt.Sprintf("하드웨어 영상 %s · 평균 %.0ffps · 손실 %.1f%% · %.1fMbps · %d×%d",
-			st.vLabel, st.vFpsSum/st.vStatN, st.vLossSum/st.vStatN, st.vKbpsSum/st.vStatN/1000, st.vW, st.vH)
-	}
 	if st.videoUsed && st.vStatN > 0 {
 		return fmt.Sprintf("하드웨어 영상 %s · 평균 %.0ffps · 손실 %.1f%% · %.1fMbps · %d×%d",
 			st.vLabel, st.vFpsSum/st.vStatN, st.vLossSum/st.vStatN, st.vKbpsSum/st.vStatN/1000, st.vW, st.vH)
@@ -432,21 +427,17 @@ func (st *Streamer) Run() {
 			}
 		}
 		if len(tiles) == 0 && len(refine) == 0 {
+			// 1초 넘게 화면이 그대로면 초당 20번만 확인 (CPU 절약, 첫 변화는 최대 50ms 안에 잡힘)
+			if time.Since(lastSend) > time.Second && interval < 50*time.Millisecond {
+				interval = 50 * time.Millisecond
+			}
 			sleepRest(t0, interval)
 			continue
 		}
 		out := enc.Encode(pix, stride, tiles, q)
 		// 선명하게 다시 보낼 부분은 저장해 둔 화면(prev)에서 무손실로
-		outR := enc.EncodePNG(prev, w*4, refine)
-		types := make([]byte, 0, len(tiles)+len(refine))
-		for range tiles {
-			types = append(types, msgTile)
-		}
-		for range refine {
-			types = append(types, msgTilePNG)
-		}
-		tiles = append(tiles, refine...)
-		out = append(out, outR...)
+		out = append(out, enc.EncodePNG(prev, w*4, refine)...)
+		ntiles := len(tiles) + len(refine)
 		ok := true
 		relay := !st.s.p2p.Load()
 		var batch []byte
@@ -454,17 +445,10 @@ func (st *Streamer) Run() {
 			batch = make([]byte, 1, 64<<10)
 			batch[0] = msgBatch
 		}
-		for i, t := range tiles {
-			if out[i] == nil {
+		for _, m := range out {
+			if m == nil {
 				continue
 			}
-			m := make([]byte, 9+len(out[i]))
-			m[0] = types[i]
-			binary.LittleEndian.PutUint16(m[1:], uint16(t.X))
-			binary.LittleEndian.PutUint16(m[3:], uint16(t.Y))
-			binary.LittleEndian.PutUint16(m[5:], uint16(t.W))
-			binary.LittleEndian.PutUint16(m[7:], uint16(t.H))
-			copy(m[9:], out[i])
 			if relay {
 				batch = binary.LittleEndian.AppendUint32(batch, uint32(len(m)))
 				batch = append(batch, m...)
@@ -485,7 +469,7 @@ func (st *Streamer) Run() {
 		e := make([]byte, 7)
 		e[0] = msgEnd
 		binary.LittleEndian.PutUint32(e[1:], frameID)
-		binary.LittleEndian.PutUint16(e[5:], uint16(len(tiles)))
+		binary.LittleEndian.PutUint16(e[5:], uint16(ntiles))
 		if relay {
 			batch = binary.LittleEndian.AppendUint32(batch, uint32(len(e)))
 			batch = append(batch, e...)
@@ -588,11 +572,20 @@ func downscaleHalf(pix []byte, stride, w, h int, buf *[]byte) ([]byte, int) {
 	return out, ns
 }
 
-// 병렬 JPEG 인코더
+// 병렬 타일 인코더. 결과는 바로 보낼 수 있는 메시지: [type][x][y][w][h][이미지...]
 type tileEncoder struct {
 	workers int
-	pool    sync.Pool
+	pool    sync.Pool     // 타일 크기 RGBA 작업 버퍼
+	pngBufs pngBufferPool // PNG 압축기 재사용 (타일마다 1MB 넘게 새로 만들지 않게)
 }
+
+type pngBufferPool struct{ p sync.Pool }
+
+func (b *pngBufferPool) Get() *png.EncoderBuffer {
+	e, _ := b.p.Get().(*png.EncoderBuffer)
+	return e
+}
+func (b *pngBufferPool) Put(e *png.EncoderBuffer) { b.p.Put(e) }
 
 func newTileEncoder() *tileEncoder {
 	n := runtime.NumCPU()
@@ -607,55 +600,14 @@ func newTileEncoder() *tileEncoder {
 	}}}
 }
 
-// 무손실(PNG) 인코딩. 사진처럼 복잡해서 너무 커지면 고화질 JPEG 로 대신
-func (e *tileEncoder) EncodePNG(pix []byte, stride int, tiles []Rect) [][]byte {
-	out := make([][]byte, len(tiles))
-	var wg sync.WaitGroup
-	var next atomic.Int32
-	n := min(e.workers, len(tiles))
-	for w := 0; w < n; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			enc := png.Encoder{CompressionLevel: png.BestSpeed}
-			var buf bytes.Buffer
-			for {
-				i := int(next.Add(1)) - 1
-				if i >= len(tiles) {
-					return
-				}
-				t := tiles[i]
-				img := image.NewRGBA(image.Rect(0, 0, t.W, t.H))
-				for y := 0; y < t.H; y++ {
-					src := pix[(t.Y+y)*stride+t.X*4 : (t.Y+y)*stride+(t.X+t.W)*4]
-					dst := img.Pix[y*img.Stride : y*img.Stride+t.W*4]
-					for x := 0; x < len(src); x += 4 {
-						dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
-					}
-				}
-				buf.Reset()
-				if err := enc.Encode(&buf, img); err != nil {
-					continue
-				}
-				if buf.Len() > 48<<10 {
-					// 사진 같은 영역: 무손실은 너무 큼 → 아주 높은 화질 JPEG
-					buf.Reset()
-					jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95})
-				}
-				out[i] = append([]byte(nil), buf.Bytes()...)
-			}
-		}()
-	}
-	wg.Wait()
-	return out
-}
+const tileHdr = 9
 
-func (e *tileEncoder) Encode(pix []byte, stride int, tiles []Rect, q int) [][]byte {
+// tiles 를 병렬로 encode 해서 메시지로 만듦. encode 는 buf 뒤에 이미지 바이트를 덧붙이고 메시지 종류를 돌려줌
+func (e *tileEncoder) each(pix []byte, stride int, tiles []Rect, encode func(buf *bytes.Buffer, img *image.RGBA) (byte, error)) [][]byte {
 	out := make([][]byte, len(tiles))
 	var next atomic.Int32
 	var wg sync.WaitGroup
-	n := min(e.workers, len(tiles))
-	for w := 0; w < n; w++ {
+	for range min(e.workers, len(tiles)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -669,23 +621,57 @@ func (e *tileEncoder) Encode(pix []byte, stride int, tiles []Rect, q int) [][]by
 				}
 				t := tiles[i]
 				sub := &image.RGBA{Pix: img.Pix, Stride: img.Stride, Rect: image.Rect(0, 0, t.W, t.H)}
-				for y := 0; y < t.H; y++ {
+				for y := 0; y < t.H; y++ { // BGRA → RGBA
 					src := pix[(t.Y+y)*stride+t.X*4 : (t.Y+y)*stride+(t.X+t.W)*4]
 					dst := sub.Pix[y*sub.Stride : y*sub.Stride+t.W*4]
 					for x := 0; x < len(src); x += 4 {
-						dst[x] = src[x+2]
-						dst[x+1] = src[x+1]
-						dst[x+2] = src[x]
-						dst[x+3] = 255
+						dst[x], dst[x+1], dst[x+2], dst[x+3] = src[x+2], src[x+1], src[x], 255
 					}
 				}
 				buf.Reset()
-				if err := jpeg.Encode(&buf, sub, &jpeg.Options{Quality: q}); err == nil {
-					out[i] = append([]byte(nil), buf.Bytes()...)
+				buf.Write(make([]byte, tileHdr))
+				typ, err := encode(&buf, sub)
+				if err != nil {
+					continue
 				}
+				m := bytes.Clone(buf.Bytes())
+				m[0] = typ
+				binary.LittleEndian.PutUint16(m[1:], uint16(t.X))
+				binary.LittleEndian.PutUint16(m[3:], uint16(t.Y))
+				binary.LittleEndian.PutUint16(m[5:], uint16(t.W))
+				binary.LittleEndian.PutUint16(m[7:], uint16(t.H))
+				out[i] = m
 			}
 		}()
 	}
 	wg.Wait()
 	return out
+}
+
+// jpeg.Encode 는 Flush 가 있는 writer 면 중간 버퍼(bufio)를 따로 만들지 않음
+type flushBuf struct{ *bytes.Buffer }
+
+func (flushBuf) Flush() error { return nil }
+
+func (e *tileEncoder) Encode(pix []byte, stride int, tiles []Rect, q int) [][]byte {
+	opt := &jpeg.Options{Quality: q}
+	return e.each(pix, stride, tiles, func(buf *bytes.Buffer, img *image.RGBA) (byte, error) {
+		return msgTile, jpeg.Encode(flushBuf{buf}, img, opt)
+	})
+}
+
+// 무손실(PNG) 인코딩. 사진처럼 복잡해서 너무 커지면 고화질 JPEG 로 대신
+func (e *tileEncoder) EncodePNG(pix []byte, stride int, tiles []Rect) [][]byte {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: &e.pngBufs}
+	return e.each(pix, stride, tiles, func(buf *bytes.Buffer, img *image.RGBA) (byte, error) {
+		if err := enc.Encode(buf, img); err != nil {
+			return 0, err
+		}
+		if buf.Len() > tileHdr+48<<10 {
+			// 사진 같은 영역: 무손실은 너무 큼 → 아주 높은 화질 JPEG
+			buf.Truncate(tileHdr)
+			return msgTile, jpeg.Encode(flushBuf{buf}, img, &jpeg.Options{Quality: 95})
+		}
+		return msgTilePNG, nil
+	})
 }

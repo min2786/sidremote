@@ -4,3 +4,5 @@ dist/
 *.syso
 *.exe
 .dev.vars
+agent/agent
+*.test

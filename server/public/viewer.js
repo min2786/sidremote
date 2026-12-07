@@ -97,26 +97,29 @@ function connect() {
   if (!token) { location.href = '/'; return; }
   if (!agentId) { fail('컴퓨터 ID가 없습니다.', false); return; }
   busy('서버에 연결 중');
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws/viewer?token=${encodeURIComponent(token)}&agent=${encodeURIComponent(agentId)}`);
-  ws.binaryType = 'arraybuffer';
-  ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') {
-      const t = new Uint8Array(e.data, 0, 1)[0];
-      if (t >= 20) onFileMsg(e.data);
-      else if (transport === 'relay') onVideo(e.data);
-      return;
-    }
-    const m = JSON.parse(e.data);
-    onMessage(m);
-  };
-  const myWs = ws;
+  const myWs = openWs();
   ws.onclose = (e) => {
     if (closedByUser || myWs !== ws) return;
     if (e.code === 1006 && !authed && !reconnecting) { fail('서버에 연결하지 못했습니다. 로그인이 만료되었을 수 있습니다.'); return; }
     // 네트워크가 끊긴 경우 자동으로 다시 연결
     if (transport !== 'p2p' || reconnecting) autoReconnect('연결이 끊어져 다시 연결하는 중');
   };
+}
+
+// 서버와의 WebSocket (처음 연결·다시 연결 공용)
+function openWs() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/viewer?token=${encodeURIComponent(token)}&agent=${encodeURIComponent(agentId)}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = (e) => {
+    if (typeof e.data !== 'string') {
+      const t = new Uint8Array(e.data, 0, 1)[0];
+      if (t >= 20) onFileMsg(e.data); else if (transport === 'relay') onVideo(e.data);
+      return;
+    }
+    onMessage(JSON.parse(e.data));
+  };
+  return ws;
 }
 
 function onMessage(m) {
@@ -283,25 +286,26 @@ let qLevelName = '', qAuto = false;
 
 function onVideo(buf) {
   const dv = new DataView(buf);
-  const type = dv.getUint8(0);
-  if (type === 4) {
-    // 중계 모드: 한 화면 분량이 메시지 하나로 묶여 옴
-    let o = 1;
-    while (o + 4 <= buf.byteLength) {
-      const len = dv.getUint32(o, true);
-      onVideo(buf.slice(o + 4, o + 4 + len));
-      o += 4 + len;
-    }
-    return;
+  if (dv.getUint8(0) !== 4) return onMsg(dv, 0, buf.byteLength);
+  // 중계 모드: 한 화면 분량이 메시지 하나로 묶여 옴 (복사 없이 위치만 넘김)
+  let o = 1;
+  while (o + 4 <= buf.byteLength) {
+    const len = dv.getUint32(o, true);
+    onMsg(dv, o + 4, len);
+    o += 4 + len;
   }
-  bytes += buf.byteLength;
+}
+
+function onMsg(dv, off, len) {
+  const type = dv.getUint8(off);
+  bytes += len;
   if (type === 1 || type === 5) {
     // 1: 빠른 JPEG, 5: 멈춘 부분을 선명하게 다시 보낸 무손실 조각
-    const x = dv.getUint16(1, true), y = dv.getUint16(3, true);
-    const blob = new Blob([new Uint8Array(buf, 9)], { type: type === 5 ? 'image/png' : 'image/jpeg' });
+    const x = dv.getUint16(off + 1, true), y = dv.getUint16(off + 3, true);
+    const blob = new Blob([new Uint8Array(dv.buffer, off + 9, len - 9)], { type: type === 5 ? 'image/png' : 'image/jpeg' });
     pending.push(createImageBitmap(blob).then((bm) => ({ x, y, bm }), () => null));
   } else if (type === 2) {
-    const id = dv.getUint32(1, true);
+    const id = dv.getUint32(off + 1, true);
     const list = pending; pending = [];
     chain = chain.then(() => Promise.all(list)).then((tiles) => {
       for (const t of tiles) { if (!t) continue; ctx.drawImage(t.bm, t.x, t.y); t.bm.close(); }
@@ -309,7 +313,7 @@ function onVideo(buf) {
       send({ t: 'ack', f: id });
     });
   } else if (type === 3) {
-    const info = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 1)));
+    const info = JSON.parse(new TextDecoder().decode(new Uint8Array(dv.buffer, off + 1, len - 1)));
     chain = chain.then(() => applyScreen(info));
   }
 }
@@ -567,7 +571,7 @@ setInterval(async () => {
     if (v) {
       send({ t: 'vstats', vfps: v.vfps, loss: v.loss, kbps: v.kbps });   // 원격 PC 가 비트레이트 자동 조절
       const rate = v.kbps > 1000 ? (v.kbps / 1000).toFixed(1) + ' Mbps' : Math.round(v.kbps) + ' kbps';
-      $('#chipStats').textContent = `${Math.round(v.vfps)} fps · ${Math.round(rtt)} ms · ${rate} · ${videoLabel}${v.loss > 0.5 ? ' · 손실 ' + v.loss.toFixed(1) + '%' : ''}`;
+      $('#chipStats').textContent = `${Math.round(v.vfps)} fps · ${Math.round(rtt)} ms · ${rate}${v.loss > 0.5 ? ' · 손실 ' + v.loss.toFixed(1) + '%' : ''}`;
       $('#chipStats').title = `하드웨어 영상 ${videoLabel} · 화면 ${screenInfo.w}×${screenInfo.h}`;
     }
     frames = 0; bytes = 0;
@@ -628,18 +632,7 @@ function autoReconnect(msg) {
 }
 function connect2() {
   if (closedByUser) return;
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws/viewer?token=${encodeURIComponent(token)}&agent=${encodeURIComponent(agentId)}`);
-  ws.binaryType = 'arraybuffer';
-  const myWs = ws;
-  ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') {
-      const t = new Uint8Array(e.data, 0, 1)[0];
-      if (t >= 20) onFileMsg(e.data); else if (transport === 'relay') onVideo(e.data);
-      return;
-    }
-    onMessage(JSON.parse(e.data));
-  };
+  const myWs = openWs();
   ws.onclose = () => { if (!closedByUser && myWs === ws && !authed && !waitTimer) autoReconnect('다시 연결하는 중'); };
 }
 
