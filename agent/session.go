@@ -53,18 +53,19 @@ type Session struct {
 	user    string
 	started time.Time
 
-	mu     sync.Mutex
-	pc     *webrtc.PeerConnection
-	video  *webrtc.DataChannel
-	ctl    *webrtc.DataChannel
-	fileDC *webrtc.DataChannel
-	xfer   *fileXfer
-	vtrack *webrtc.TrackLocalStaticSample // 하드웨어 압축 영상 (없으면 기존 방식)
-	vcand  encCandidate
-	pendC  []webrtc.ICECandidateInit
-	authed atomic.Bool
-	p2p    atomic.Bool
-	relay  atomic.Bool
+	mu       sync.Mutex
+	pc       *webrtc.PeerConnection
+	video    *webrtc.DataChannel
+	ctl      *webrtc.DataChannel
+	fileDC   *webrtc.DataChannel
+	xfer     *fileXfer
+	vtrack   *webrtc.TrackLocalStaticSample // 하드웨어 압축 영상 (없으면 기존 방식)
+	vcand    encCandidate
+	pendC    []webrtc.ICECandidateInit
+	authed   atomic.Bool
+	p2p      atomic.Bool
+	relay    atomic.Bool
+	upgraded atomic.Bool // 중계로 시작했다가 P2P 로 바뀜
 
 	streamOnce sync.Once
 	streamer   *Streamer
@@ -151,7 +152,11 @@ func (s *Session) Close() {
 		s.xfer.Close()
 		if s.streamer != nil {
 			if sum := s.streamer.Summary(); sum != "" {
-				s.audit("session-stats", sum+" · "+s.Transport())
+				tr := s.route()
+				if s.upgraded.Load() {
+					tr += " (중계로 시작 → 자동 전환)"
+				}
+				s.audit("session-stats", sum+" · "+tr)
 			}
 		}
 		s.mu.Lock()
@@ -170,8 +175,43 @@ func (s *Session) startStream() {
 	s.streamOnce.Do(func() {
 		s.streamer = newStreamer(s)
 		go s.streamer.Run()
+		go s.reportLive()
 		notifySessionsChanged()
 	})
+}
+
+// 관리 페이지 카드에 보여 줄 지금 상태 (연결 방식·영상 방식·fps), 5초마다
+func (s *Session) reportLive() {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.closed:
+			return
+		case <-t.C:
+			codec, fps := s.streamer.Live()
+			s.sendHub(map[string]any{"t": "live", "transport": s.route(), "codec": codec, "fps": fps})
+		}
+	}
+}
+
+// P2P 라도 Cloudflare TURN 을 거치는지 구분
+func (s *Session) route() string {
+	tr := s.Transport()
+	if tr != "P2P" {
+		return tr
+	}
+	s.mu.Lock()
+	pc := s.pc
+	s.mu.Unlock()
+	if pc == nil || pc.SCTP() == nil || pc.SCTP().Transport() == nil {
+		return tr
+	}
+	pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
+	if err == nil && pair != nil && (pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay) {
+		return "TURN"
+	}
+	return tr
 }
 
 func (s *Session) HandleMessage(data []byte) {
@@ -202,6 +242,7 @@ func (s *Session) HandleMessage(data []byte) {
 		s.handleICE(m.Cand)
 	case "relay":
 		s.relay.Store(true)
+		s.p2p.Store(false) // 브라우저가 P2P 를 놓았으면 이쪽도 중계로 (나중에 P2P 가 다시 열리면 자동 전환)
 		log.Printf("session %s: relay mode", s.sid)
 		s.startStream()
 		if s.streamer != nil {
@@ -364,6 +405,12 @@ func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICESe
 	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		log.Printf("session %s: pc %s", s.sid, st)
+		s.mu.Lock()
+		current := s.pc == pc
+		s.mu.Unlock()
+		if !current { // P2P 를 다시 시도하면서 닫은 이전 연결
+			return
+		}
 		switch st {
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			wasP2P := s.p2p.Swap(false)
@@ -385,6 +432,10 @@ func (s *Session) handleOffer(sdp *webrtc.SessionDescription, ice []webrtc.ICESe
 			s.mu.Unlock()
 			dc.SetBufferedAmountLowThreshold(512 * 1024)
 			dc.OnOpen(func() {
+				if s.relay.Load() {
+					s.upgraded.Store(true)
+					log.Printf("session %s: 중계 → P2P 전환", s.sid)
+				}
 				s.p2p.Store(true)
 				log.Printf("session %s: P2P open", s.sid)
 				s.startStream()

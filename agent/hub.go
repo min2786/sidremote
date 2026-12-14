@@ -167,6 +167,7 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 			Name     string `json:"name"`
 			UpdReq   bool   `json:"updateRequired"`
 			MinVer   string `json:"minVersion"`
+			Rid      string `json:"rid"`
 		}
 		if json.Unmarshal(data, &m) != nil {
 			continue
@@ -182,6 +183,9 @@ func (h *Hub) readLoop(conn *websocket.Conn) {
 				overlayNotify("SID Remote 업데이트가 필요합니다 · 지금 버전으로는 원격 접속이 안 됩니다", 15)
 				notifySessionsChanged()
 			}
+		case "get-log": // 관리 페이지의 [로그] 버튼
+			rid := m.Rid
+			go h.SendJSON(map[string]any{"t": "log", "rid": rid, "text": collectLogs()})
 		case "do-update":
 			if h.onUpdateRequest != nil {
 				h.onUpdateRequest()

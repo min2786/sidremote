@@ -159,3 +159,12 @@ table.audit td.ip { color: var(--muted); font-size: 12.5px; }
 .pager .pbtns button.on { background: linear-gradient(135deg, #9ccc2a, #e6dc2c); border-color: transparent; color: #1f2a05; font-weight: 700; }
 .pager .pbtns button:disabled { opacity: .4; cursor: default; }
 .pager .pbtns .gap { align-self: center; color: var(--muted); padding: 0 4px; }
+
+/* 진단 표시 */
+.pc .diag { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -4px; }
+.pc .diag.live { color: #cfe98a; display: flex; align-items: center; gap: 6px; }
+.pc .diag.live i { width: 7px; height: 7px; border-radius: 50%; background: #a8d22e; flex: none; }
+.pc .diag.live.warn { color: #f7cd7c; } .pc .diag.live.warn i { background: #f2a516; }
+.turn-st { font-size: 12.5px; padding: 6px 11px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; cursor: help; }
+.turn-st.ok { color: #cfe98a; }
+.turn-st.bad { color: #ffb3b5; border-color: rgba(229,72,77,.4); background: rgba(229,72,77,.08); }

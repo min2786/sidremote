@@ -198,7 +198,7 @@ function videoCodecs() {
   if (names.has('video/h264')) out.push('H264');
   return out;
 }
-async function startRTC() {
+async function startRTC(retry = false) {
   try {
     // 서버에서 STUN/TURN 정보 받기 (TURN 이 있으면 방화벽 뒤에서도 UDP 중계)
     if (!iceCfg) {
@@ -212,6 +212,8 @@ async function startRTC() {
       else if (!iceCfg.turn && !iceCfg.why) iceCfg.why = '서버가 이전 버전 (잠시 후 Ctrl+F5)';
     }
     pc = new RTCPeerConnection({ iceServers: iceCfg.iceServers });
+    pcStartedAt = Date.now();
+    const myPc = pc; // 다시 시도하면서 바뀐 이전 연결의 이벤트는 무시
     dcVideo = pc.createDataChannel('video', { ordered: true });
     dcVideo.binaryType = 'arraybuffer';
     dcCtl = pc.createDataChannel('ctl', { ordered: true });
@@ -229,22 +231,53 @@ async function startRTC() {
     dcFile.bufferedAmountLowThreshold = 1 << 20;
     dcFile.onmessage = (e) => onFileMsg(e.data);
     dcVideo.onmessage = (e) => { if (transport === 'p2p') onVideo(e.data); };
-    dcVideo.onopen = () => { clearTimeout(relayTimer); setTransport('p2p'); afterConnected(); checkRoute(); };
+    dcVideo.onopen = () => {
+      if (pc !== myPc) return;
+      clearTimeout(relayTimer); clearTimeout(p2pRetryTimer); p2pRetries = 0;
+      const upgraded = transport === 'relay';
+      setTransport('p2p'); afterConnected(); checkRoute();
+      if (upgraded) toast('빠른 연결(P2P)로 바뀌었습니다');
+    };
     dcCtl.onmessage = (e) => onMessage(JSON.parse(e.data));
     pc.onicecandidate = (e) => { if (e.candidate) wsSend({ t: 'ice', cand: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
-      if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && transport === 'p2p') {
-        if (ws && ws.readyState === 1) useRelay(); else if (!closedByUser) autoReconnect('연결이 끊어져 다시 연결하는 중');
+      if (pc !== myPc) return;
+      const st = pc.connectionState;
+      if ((st === 'failed' || st === 'disconnected') && transport === 'p2p') {
+        if (ws && ws.readyState === 1) { useRelay(); scheduleP2PRetry(); } else if (!closedByUser) autoReconnect('연결이 끊어져 다시 연결하는 중');
+      } else if (st === 'failed' && !retry) {
+        // P2P 가 안 되면 기다리지 말고 바로 중계로 보여주고, 뒤에서 P2P 를 다시 시도
+        clearTimeout(relayTimer); useRelay(); scheduleP2PRetry();
+      } else if (st === 'failed') {
+        scheduleP2PRetry();
       }
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     wsSend({ t: 'offer', sdp: pc.localDescription, ice: iceCfg.iceServers, vcodecs: videoCodecs() });
-    // TURN 이 있으면 조금 더 기다림 (중계 경로를 찾는 시간)
-    relayTimer = setTimeout(() => { if (transport !== 'p2p') useRelay(); }, iceCfg.turn ? 9000 : 6000);
+    if (retry) return;
+    // P2P 를 오래 기다리지 않고 먼저 중계로 화면을 띄움. P2P 가 늦게라도 열리면 그때 자동으로 바뀜
+    relayTimer = setTimeout(() => { if (transport !== 'p2p') { useRelay(); scheduleP2PRetry(); } }, iceCfg.turn ? 4000 : 2500);
   } catch (e) {
-    useRelay();
+    if (!retry) useRelay();
+    scheduleP2PRetry();
   }
+}
+
+// 중계로 보는 중에 P2P 를 다시 시도 (10초, 20초, 40초, 1분, 이후 2분마다). 늦게 열리는 P2P 를 끊지 않게 첫 시도는 넉넉히
+let p2pRetryTimer = null, p2pRetries = 0, pcStartedAt = 0;
+function scheduleP2PRetry(ms) {
+  clearTimeout(p2pRetryTimer);
+  if (closedByUser) return;
+  if (!ms) ms = ([10, 20, 40, 60][p2pRetries++] || 120) * 1000;
+  p2pRetryTimer = setTimeout(() => {
+    if (closedByUser || transport !== 'relay' || !authed || !ws || ws.readyState !== 1) return;
+    // 아직 연결을 찾는 중이면(느린 TURN 등) 시작한 지 15초까지는 끊지 않고 기다림
+    const age = Date.now() - pcStartedAt;
+    if (pc && ['new', 'connecting'].includes(pc.connectionState) && age < 15000) { scheduleP2PRetry(15000 - age); return; }
+    try { pc && pc.close(); } catch {}
+    startRTC(true);
+  }, ms);
 }
 // 직접 연결인지, TURN 중계를 거치는지 확인해서 표시
 let viaTurn = false;
@@ -613,6 +646,7 @@ function teardown() {
   try { old && old.close(); } catch {}
   try { pc && pc.close(); } catch {}
   pc = dcVideo = dcCtl = dcFile = null;
+  clearTimeout(p2pRetryTimer); p2pRetries = 0;
   authed = false;
   setTransport('none');
   pending = [];

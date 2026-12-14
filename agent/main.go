@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"flag"
@@ -9,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +53,43 @@ func notifySessionsChanged() {
 	if appHub != nil {
 		overlaySet(appHub.ActiveCount() > 0)
 	}
+}
+
+// 관리 페이지로 보낼 기록: 프로그램 기록 끝부분 (+ 서비스 기록)
+func collectLogs() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "SID Remote %s · %s · %s\n", Version, runMode(), time.Now().Format("2006-01-02 15:04:05"))
+	for _, f := range []struct {
+		name string
+		max  int64
+	}{{"agent.log", 400 << 10}, {"service.log", 40 << 10}} {
+		if t := tailFile(filepath.Join(configDir(), f.name), f.max); t != "" {
+			fmt.Fprintf(&b, "\n===== %s =====\n%s", f.name, t)
+		}
+	}
+	return b.String()
+}
+
+func tailFile(p string, limit int64) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	off := max(st.Size()-limit, 0)
+	buf := make([]byte, st.Size()-off)
+	n, _ := f.ReadAt(buf, off)
+	buf = buf[:n]
+	if off > 0 { // 잘린 첫 줄은 버림
+		if i := bytes.IndexByte(buf, '\n'); i >= 0 {
+			buf = buf[i+1:]
+		}
+	}
+	return strings.ToValidUTF8(string(buf), "")
 }
 
 func setupLog() {

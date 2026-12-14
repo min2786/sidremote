@@ -52,8 +52,34 @@ async function showApp() {
   $('#loginView').hidden = true; $('#appView').hidden = false;
   loadLatest().then(render);
   setInterval(loadLatest, 10 * 60 * 1000);
+  loadTurn();
   clearTimeout(timer);
   pollLoop();
+}
+
+// 빠른 중계(TURN) 설정 상태 — 방화벽 뒤 PC 도 빠르게 연결되는지
+async function loadTurn() {
+  const el = $('#turnSt');
+  try {
+    const r = await api('/api/ice');
+    el.className = 'turn-st ' + (r.turn ? 'ok' : 'bad');
+    el.textContent = r.turn ? '빠른 중계(TURN) 정상' : '빠른 중계(TURN) 꺼짐';
+    el.title = r.turn ? '방화벽 뒤의 컴퓨터도 서버 중계 대신 빠른 연결을 씁니다.'
+      : (r.why || '') + '\nCloudflare → Workers → sidremote → Settings → Runtime variables 에 TURN_KEY_ID, TURN_KEY_API_TOKEN 을 Secret 으로 넣어 주세요.';
+    el.hidden = false;
+  } catch { el.hidden = true; }
+}
+
+// 카드 아래 진단 줄: 접속 중이면 지금 상태, 아니면 최근 접속 품질
+function diagLine(a) {
+  const l = (a.live || [])[0];
+  if (l) {
+    const codec = l.codec === 'JPEG' ? '기존 방식(JPEG)' : l.codec;
+    const slow = l.transport === '중계';
+    return `<div class="diag live ${slow ? 'warn' : ''}" title="${slow ? '서버 중계는 느립니다. 빠른 중계(TURN) 설정을 확인하세요.' : ''}"><i></i>${esc(l.transport)} · ${esc(codec)} · ${l.fps} fps</div>`;
+  }
+  if (a.lastStats) return `<div class="diag" title="${esc(a.lastStats.detail)}">최근 접속 ${ago(a.lastStats.at)} · ${esc(a.lastStats.detail)}</div>`;
+  return '';
 }
 
 function logout() {
@@ -163,8 +189,10 @@ function card(a) {
       <div style="min-width:0;flex:1"><div class="name" title="${esc(a.name)}">${esc(a.name)}</div>
       <div class="meta">ID <b>${fmtId(a.id)}</b>${a.mode === 'user' && a.approved ? '<span class="mode-user" title="기본 모드: 잠금 화면·UAC·관리자 권한 창은 제어할 수 없습니다. 그 컴퓨터의 SID Remote 설정 화면에서 [전체 기능 설치]를 누르면 해결됩니다.">기본 모드</span>' : ''}</div></div></div>
     <div style="display:flex;justify-content:space-between;align-items:center">${badge}<span class="meta">${a.approved && latest && a.version && verNewer(latest, a.version) ? '<span class="dot-new" title="새 버전 있음"></span>' : ''}v${esc((a.version || '-').replace(/^v/, ''))}${a.ip ? ' · ' + esc(a.ip) : ''}</span></div>
+    ${diagLine(a)}
     ${updHtml}
     <div class="actions">${main}
+      ${a.approved && a.online ? `<button data-act="log" data-id="${a.id}" title="이 컴퓨터의 프로그램 기록(로그) 받기 — 문제가 생겼을 때 원인 확인용">로그</button>` : ''}
       <button data-act="rename" data-id="${a.id}" title="이름 변경">✎</button>
       <button class="danger" data-act="delete" data-id="${a.id}" title="삭제">🗑</button></div>
   </div>`;
@@ -186,6 +214,19 @@ document.addEventListener('click', async (e) => {
     } else if (b.dataset.act === 'approve') {
       await api('/api/agents/' + a.id, { method: 'POST', body: { approved: true } });
       toast(a.name + ' 승인됨'); loadAgents();
+    } else if (b.dataset.act === 'log') {
+      b.disabled = true; b.textContent = '받는 중…';
+      try {
+        const r = await fetch('/api/agents/' + a.id + '/log', { headers: { Authorization: 'Bearer ' + token } });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '로그를 받지 못했습니다 (' + r.status + ')');
+        const url = URL.createObjectURL(await r.blob());
+        const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `SIDRemote-${a.name.replace(/[\\/:*?"<>|]/g, '_')}-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.log`;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } finally { b.disabled = false; b.textContent = '로그'; }
     } else if (b.dataset.act === 'rename') {
       const n = prompt('컴퓨터 이름', a.name);
       if (n && n.trim()) { await api('/api/agents/' + a.id, { method: 'POST', body: { name: n.trim() } }); loadAgents(); }
@@ -283,7 +324,7 @@ const ACT = {
   'file-upload': ['파일 보냄', 'file'], 'file-download': ['파일 받음', 'file'],
   'reboot': ['다시 시작', 'power'], 'cad': ['Ctrl+Alt+Del', 'power'],
   'agent-register': ['새 컴퓨터 설치', 'manage'], 'agent-approve': ['컴퓨터 승인', 'manage'], 'agent-rename': ['컴퓨터 이름 변경', 'manage'],
-  'agent-delete': ['컴퓨터 삭제', 'manage'], 'agent-update': ['업데이트 요청', 'manage'],
+  'agent-delete': ['컴퓨터 삭제', 'manage'], 'agent-update': ['업데이트 요청', 'manage'], 'agent-log': ['로그 받기', 'manage'],
   'admin-add': ['관리자 추가', 'manage'], 'admin-delete': ['관리자 삭제', 'manage'], 'password': ['비밀번호 변경', 'manage'],
 };
 let auditRows = [];

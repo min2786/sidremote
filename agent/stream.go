@@ -100,6 +100,8 @@ type Streamer struct {
 	statDelaySum, statDelayN float64
 	statBytes                int64
 	statLevels               map[int]int
+	liveFrames               int // Live() 가 마지막으로 본 statFrames
+	liveAt                   time.Time
 
 	// 하드웨어 영상 (video_stream.go)
 	vpipe                       *videoPipe
@@ -117,6 +119,22 @@ type Streamer struct {
 }
 
 // 접속 기록용 요약: "움직일 때 평균 24fps · 지연 35ms · 캡처·압축 18ms · 1920×1080"
+// 지금 쓰는 영상 방식과 최근 fps
+func (st *Streamer) Live() (string, float64) {
+	st.sentMu.Lock()
+	vfps, vat := st.vFps, st.vStatAt
+	st.sentMu.Unlock()
+	st.statMu.Lock()
+	defer st.statMu.Unlock()
+	if !vat.IsZero() && time.Since(vat) < 5*time.Second { // 하드웨어 영상 중 (브라우저가 2초마다 보고)
+		return st.vLabel, vfps
+	}
+	now := time.Now()
+	fps := float64(st.statFrames-st.liveFrames) / now.Sub(st.liveAt).Seconds()
+	st.liveFrames, st.liveAt = st.statFrames, now
+	return "JPEG", fps
+}
+
 func (st *Streamer) Summary() string {
 	st.statMu.Lock()
 	defer st.statMu.Unlock()
@@ -153,7 +171,7 @@ func newStreamer(s *Session) *Streamer {
 	c := getConfig()
 	mons := enumMonitors()
 	st := &Streamer{s: s, mode: "single", quality: c.Quality, ackCh: make(chan struct{}, 4), sentAt: map[uint32]time.Time{}, level: 3,
-		statSecs: map[int64]struct{}{}, statLevels: map[int]int{}}
+		statSecs: map[int64]struct{}{}, statLevels: map[int]int{}, liveAt: time.Now()}
 	for i, m := range mons {
 		if m.Primary {
 			st.index = i

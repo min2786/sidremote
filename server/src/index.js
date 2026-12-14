@@ -258,6 +258,8 @@ export class Hub extends DurableObject {
       this.reqIp = request.headers.get('CF-Connecting-IP') || '';
       let m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})\/update$/);
       if (m && request.method === 'POST') return this.requestUpdate(m[1]);
+      m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})\/log$/);
+      if (m && request.method === 'GET') return this.fetchLog(m[1]);
       m = p.match(/^\/api\/agents\/([A-Za-z0-9_-]{4,64})$/);
       if (m && request.method === 'POST') return this.updateAgent(m[1], await request.json());
       if (m && request.method === 'DELETE') return this.deleteAgent(m[1]);
@@ -362,7 +364,9 @@ export class Hub extends DurableObject {
     const agents = await this.getAgents();
     const list = Object.values(agents).map((a) => {
       const ws = this.agentSocket(a.id);
-      const upd = ws ? ws.deserializeAttachment()?.update : null;
+      const att = ws ? ws.deserializeAttachment() : null;
+      const upd = att?.update;
+      const live = Object.values(att?.live || {}).filter((x) => Date.now() - x.at < 15000);
       return {
       id: a.id,
       name: a.name,
@@ -379,6 +383,8 @@ export class Hub extends DurableObject {
       minVersion: MIN_AGENT_VERSION,
       // 최근 10분 안의 업데이트 진행 상태
       update: upd && Date.now() - upd.at < 10 * 60 * 1000 ? upd : null,
+      live,
+      lastStats: a.lastStats || null,
     };
     });
     list.sort((x, y) => (y.online - x.online) || (x.approved === y.approved ? x.name.localeCompare(y.name) : x.approved ? 1 : -1));
@@ -410,6 +416,22 @@ export class Hub extends DurableObject {
     ws.send(JSON.stringify({ t: 'do-update' }));
     await this.audit({ user: this.reqUser, action: 'agent-update', agent: id, ip: this.reqIp });
     return json({ ok: true });
+  }
+
+  // 원격 PC 의 프로그램 기록(agent.log 끝부분)을 받아 옴. 서버에는 저장하지 않고 바로 전달
+  async fetchLog(id) {
+    const ws = this.agentSocket(id);
+    if (!ws) return json({ error: '컴퓨터가 오프라인입니다.' }, 409);
+    const rid = crypto.randomUUID();
+    this.logWaiters ??= new Map();
+    const text = await new Promise((resolve) => {
+      const timer = setTimeout(() => { this.logWaiters.delete(rid); resolve(null); }, 10000);
+      this.logWaiters.set(rid, (t) => { clearTimeout(timer); this.logWaiters.delete(rid); resolve(t); });
+      ws.send(JSON.stringify({ t: 'get-log', rid }));
+    });
+    if (text === null) return json({ error: '응답이 없습니다. 이 컴퓨터의 SID Remote 를 v1.3.6 이상으로 업데이트해 주세요.' }, 504);
+    await this.audit({ user: this.reqUser, action: 'agent-log', agent: id, ip: this.reqIp });
+    return new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
   }
 
   async deleteAgent(id) {
@@ -501,6 +523,11 @@ export class Hub extends DurableObject {
         } catch {
           return;
         }
+        if (m.t === 'log') {
+          const done = this.logWaiters?.get(String(m.rid || ''));
+          if (done) done(String(m.text || ''));
+          return;
+        }
         if (m.t === 'update') {
           // 업데이트 진행 상황을 연결 정보에 기록 (관리 웹페이지에 실시간 표시)
           att.update = {
@@ -512,10 +539,27 @@ export class Hub extends DurableObject {
           return;
         }
         if (!m.sid) return;
+        if (m.t === 'live' || m.t === 'bye') {
+          // 지금 접속 상태 (관리 페이지 카드 표시용)
+          att.live = att.live || {};
+          if (m.t === 'live') {
+            att.live[m.sid] = { transport: String(m.transport || '').slice(0, 10), codec: String(m.codec || '').slice(0, 30), fps: Math.round(Number(m.fps) || 0), at: Date.now() };
+          } else delete att.live[m.sid];
+          ws.serializeAttachment(att);
+          if (m.t === 'live') return;
+        }
         const v = this.ctx.getWebSockets('viewer:' + m.sid)[0];
         const va = v ? v.deserializeAttachment() : this.recentViewers.get(m.sid) || null;
         if (m.t === 'audit') {
           await this.audit({ user: va?.user || '', action: String(m.action || '').slice(0, 30), agent: att.id, detail: m.detail, ip: va?.ip || '' });
+          if (m.action === 'session-stats') {
+            // 카드에 '최근 접속 품질'로 표시
+            const agents = await this.getAgents();
+            if (agents[att.id]) {
+              agents[att.id].lastStats = { detail: String(m.detail || '').slice(0, 200), at: Date.now() };
+              await this.ctx.storage.put('agents', agents);
+            }
+          }
           return;
         }
         if (m.t === 'auth' && v && va) {
